@@ -1,0 +1,122 @@
+# agentpm
+
+A small package manager for agent skills and MCP server definitions.
+
+`agentpm` resolves git-pinned skill packs into `.agents/skills/`, merges their
+MCP server declarations into the project's `.mcp.json`, and records everything
+in a lockfile so installs are reproducible and pruning is safe. It exists because
+general-purpose agent package managers carry policy, marketplace and multi-client
+machinery that a single-repository workflow does not need.
+
+- Skills are copied verbatim; names are never rewritten, so cross-skill
+  references in upstream packs stay valid.
+- Repo-local skills live in the same tree and are declared `local`; the tool
+  never writes or prunes them.
+- Every deployed file is hashed. Prune deletes only files whose on-disk hash
+  still matches the lock.
+- MCP servers are opt-out per dependency, written disabled, and enabled only by
+  an explicit `agentpm approve`.
+- A hand-edited MCP server or an unrecorded skill directory is kept, with a
+  warning; `--force` is the only way to replace it.
+
+## Install
+
+Build from source:
+
+```sh
+cargo install --path .
+```
+
+Releases are produced by `cargo-dist`; install a release binary with mise:
+
+```toml
+[tools]
+"github:hy2k/agentpm" = "0.1.0"
+```
+
+## Usage
+
+```sh
+agentpm add https://github.com/owner/skills --ref v1.2.0
+agentpm install
+agentpm check
+agentpm list
+agentpm why .agents/skills/example/SKILL.md
+agentpm update --yes
+agentpm approve example-server
+```
+
+`agentpm migrate` imports an existing APM project (`apm.yml`, `apm.lock.yaml`,
+`.apm/`), writes `agentpm.toml`, installs, and removes the APM files unless
+`--keep-apm` is passed.
+
+## Manifest
+
+```toml
+version = 1
+target  = ".agents/skills"
+local   = ["my-local-skill"]
+
+[dependencies.example-pack]
+git    = "https://github.com/owner/skills"
+path   = "skills"
+ref    = "v1.2.0"
+skills = ["alpha", "beta"]
+mcp    = true   # default; false skips the package's MCP servers
+```
+
+- `ref` is a tag or a full 40-character commit. Branches are rejected by design.
+- `path` selects a subdirectory; omit it for a repository whose root holds the
+  skills (a root `SKILL.md` makes the repository one skill).
+- `skills` selects immediate child directories that contain `SKILL.md`; omit it
+  to take every one.
+- `local` names directories under `target` that the tool must never touch. They
+  are checked-in source: edit them directly, and the tool neither rewrites nor
+  prunes them.
+
+## Lockfile
+
+`agentpm.lock` records, per dependency: the resolved commit, a hash of the
+selected source tree, every deployed path with a SHA-256, and every managed MCP
+server with a canonical-JSON hash and approval state. Text files are hashed with
+CRLF normalised to LF so the lock is stable across platforms.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `install` | Resolve, deploy, merge MCP, prune recorded files, write the lock |
+| `check` | Drift, orphans, dangling `skill://` references, frontmatter, MCP approval |
+| `list` | Dependencies grouped with their skills and servers |
+| `add` / `remove` | Edit the manifest and install |
+| `update` / `outdated` | Move tag pins to the newest tag; report without writing |
+| `why` | Which dependency owns a path or server |
+| `migrate` | Import an APM project |
+| `approve` / `revoke` | Enable or disable a recorded MCP server |
+
+Exit codes: `0` success, `1` check failures, `2` usage or I/O error.
+
+## Design notes
+
+- Git work is delegated to the `git` CLI; repositories and commit checkouts are
+  cached under `$AGENTPM_CACHE_DIR` (default `~/.cache/agentpm`), so reinstalls
+  work offline.
+- No renames. A skill's frontmatter `name` is authoritative for agent routing;
+  rewriting it would break upstream orchestration skills that name their peers.
+- MCP definitions come from a package's own `.mcp.json`. The project file is
+  `.mcp.json` when present, otherwise `mcp.json`; a new file is `.mcp.json`.
+- Linux is the supported platform for now.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy -- -D warnings
+cargo test
+```
+
+No CI is configured; run the three commands above before tagging.
+
+## Licence
+
+MIT.

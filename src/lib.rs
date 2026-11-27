@@ -1,0 +1,11 @@
+pub mod check;
+pub mod commands;
+pub mod git;
+pub mod hash;
+pub mod install;
+pub mod lockfile;
+pub mod manifest;
+pub mod mcp;
+pub mod migrate;
+pub mod skills;
+pub mod util;
