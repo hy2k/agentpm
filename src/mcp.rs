@@ -110,6 +110,7 @@ pub fn sync(
 ) -> Result<McpSync> {
     let (path, file) = resolve_file(root);
     let mut document = load_document(&path)?;
+    let before = document.clone();
     let old_mcp = old_lock.map(|l| l.mcp.clone()).unwrap_or_default();
     let mut warnings = Vec::new();
     let mut locked: BTreeMap<String, LockedMcp> = BTreeMap::new();
@@ -231,7 +232,7 @@ pub fn sync(
         }
     }
 
-    if !dry_run {
+    if !dry_run && document != before {
         save_document(&path, &document)?;
     }
 
