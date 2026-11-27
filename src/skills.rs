@@ -72,7 +72,7 @@ pub fn select_skills(
     dep_path: Option<&str>,
     subset: Option<&[String]>,
 ) -> Result<Vec<SkillSource>> {
-    let base = match dep_path {
+    let mut base = match dep_path {
         Some(path) => checkout.join(path),
         None => checkout.to_path_buf(),
     };
@@ -81,6 +81,23 @@ pub fn select_skills(
             "dependency '{label}': path '{}' does not exist",
             base.display()
         );
+    }
+    // Plugin repositories keep skills under a conventional subdirectory and
+    // often have no apm.yml to say so; probe the common roots.
+    if !base.join("SKILL.md").is_file() && child_skills(&base)?.is_empty() {
+        for candidate in [
+            ".apm/skills",
+            ".claude/skills",
+            "skills",
+            ".agents/skills",
+            ".cursor/skills",
+        ] {
+            let dir = checkout.join(candidate);
+            if dir.is_dir() && !child_skills(&dir)?.is_empty() {
+                base = dir;
+                break;
+            }
+        }
     }
 
     let root_skill = base.join("SKILL.md");
@@ -101,22 +118,7 @@ pub fn select_skills(
             dir: base.clone(),
         });
     } else {
-        let mut available = Vec::new();
-        for entry in
-            std::fs::read_dir(&base).with_context(|| format!("reading {}", base.display()))?
-        {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let dir = entry.path();
-            if dir.join("SKILL.md").is_file() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                validate_skill_name(&name)?;
-                available.push(SkillSource { name, dir });
-            }
-        }
-        available.sort_by(|a, b| a.name.cmp(&b.name));
+        let available = child_skills(&base)?;
         match subset {
             None => skills = available,
             Some(subset) => {
@@ -140,6 +142,24 @@ pub fn select_skills(
         );
     }
     Ok(skills)
+}
+
+fn child_skills(base: &Path) -> Result<Vec<SkillSource>> {
+    let mut available = Vec::new();
+    for entry in std::fs::read_dir(base).with_context(|| format!("reading {}", base.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        if dir.join("SKILL.md").is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            validate_skill_name(&name)?;
+            available.push(SkillSource { name, dir });
+        }
+    }
+    available.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(available)
 }
 
 pub struct DeployOutcome {

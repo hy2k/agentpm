@@ -93,6 +93,35 @@ pub fn check(root: &Path, verbose: bool) -> Result<CheckReport> {
         }
     }
 
+    let managed_top: BTreeSet<String> = lock
+        .dependencies
+        .iter()
+        .flat_map(|dep| dep.deployed.iter())
+        .filter_map(|file| {
+            file.path
+                .strip_prefix(&format!("{}/", manifest.target))
+                .and_then(|rest| rest.split('/').next())
+                .map(|name| name.to_string())
+        })
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(&target) {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".agentpm-") {
+                continue;
+            }
+            if !managed_top.contains(&name) && !manifest.local.contains(&name) {
+                report.warnings.push(format!(
+                    "undeclared directory under {}: {name}",
+                    manifest.target
+                ));
+            }
+        }
+    }
+
     // Orphans inside managed skill directories.
     for locked in &lock.dependencies {
         for skill in &locked.skills {

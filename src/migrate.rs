@@ -157,10 +157,114 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
         },
     )?;
 
+    if let Some(apm_lock) = &lock {
+        cleanup_stale_managed(root, apm_lock, &manifest)?;
+    }
+
     if !options.keep_apm {
         cleanup_apm(root)?;
     }
     Ok(())
+}
+
+/// Remove directories the APM lock managed that the new lock does not, but only
+/// when every file still matches the APM-recorded hash.
+fn cleanup_stale_managed(root: &Path, apm_lock: &Value, manifest: &Manifest) -> Result<()> {
+    let Some(new_lock) = crate::lockfile::Lock::load(root)? else {
+        return Ok(());
+    };
+    let target = root.join(&manifest.target);
+    let managed: BTreeSet<String> = new_lock
+        .dependencies
+        .iter()
+        .flat_map(|dep| dep.deployed.iter())
+        .filter_map(|file| {
+            file.path
+                .strip_prefix(&format!("{}/", manifest.target))
+                .and_then(|rest| rest.split('/').next())
+                .map(|name| name.to_string())
+        })
+        .collect();
+    let local: BTreeSet<String> = manifest.local.iter().cloned().collect();
+    let hashes = apm_deployed_hashes(apm_lock);
+    for (name, files) in apm_managed_dirs(apm_lock) {
+        if managed.contains(&name) || local.contains(&name) {
+            continue;
+        }
+        let dir = target.join(&name);
+        if !dir.exists() {
+            continue;
+        }
+        let mut intact = true;
+        for path in &files {
+            let full = root.join(path);
+            if full.is_dir() {
+                continue;
+            }
+            let Some(hash) = hashes.get(path) else {
+                intact = false;
+                break;
+            };
+            if !full.is_file() || &crate::hash::file_sha256(&full)? != hash {
+                intact = false;
+                break;
+            }
+        }
+        if intact {
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("removing stale managed directory {}", dir.display()))?;
+            println!("removed stale managed directory {name}");
+        } else {
+            eprintln!(
+                "warning: kept {name}: it was edited after the APM install; remove it by hand"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn apm_managed_dirs(lock: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut dirs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let Some(entries) = lock.get("dependencies").and_then(Value::as_sequence) else {
+        return dirs;
+    };
+    for entry in entries {
+        if let Some(files) = entry.get("deployed_files").and_then(Value::as_sequence) {
+            for file in files.iter().filter_map(Value::as_str) {
+                let mut parts = file.split('/');
+                if parts.next() == Some(".agents") && parts.next() == Some("skills") {
+                    if let Some(name) = parts.next() {
+                        if !name.contains('.') {
+                            dirs.entry(name.to_string())
+                                .or_default()
+                                .push(file.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn apm_deployed_hashes(lock: &Value) -> BTreeMap<String, String> {
+    let mut hashes = BTreeMap::new();
+    let Some(entries) = lock.get("dependencies").and_then(Value::as_sequence) else {
+        return hashes;
+    };
+    for entry in entries {
+        if let Some(map) = entry
+            .get("deployed_file_hashes")
+            .and_then(Value::as_mapping)
+        {
+            for (path, hash) in map {
+                if let (Some(path), Some(hash)) = (path.as_str(), hash.as_str()) {
+                    hashes.insert(path.to_string(), hash.to_string());
+                }
+            }
+        }
+    }
+    hashes
 }
 
 fn managed_top_level_dirs(lock: &Option<Value>) -> BTreeSet<String> {
@@ -262,20 +366,20 @@ fn same_tree(a: &Path, b: &Path) -> bool {
 
 fn label_for(url: &str) -> String {
     let canonical = crate::git::canonical_repo_url(url);
-    let last = canonical.rsplit('/').next().unwrap_or("dependency");
-    let mut label: String = last
+    let mut label: String = canonical
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c.to_ascii_lowercase()
             } else {
                 '-'
             }
         })
         .collect();
-    while label.ends_with('-') {
-        label.pop();
+    while label.contains("--") {
+        label = label.replace("--", "-");
     }
+    let label = label.trim_matches('-').to_string();
     if label.is_empty() {
         "dependency".to_string()
     } else {
