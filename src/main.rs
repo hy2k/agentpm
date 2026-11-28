@@ -63,6 +63,12 @@ enum Command {
         /// Comma-separated skill subset.
         #[arg(long, value_delimiter = ',')]
         skills: Option<Vec<String>>,
+        /// Comma-separated strict allowlist of files to deploy.
+        #[arg(long, value_delimiter = ',')]
+        include: Option<Vec<String>>,
+        /// Comma-separated extra files to omit.
+        #[arg(long, value_delimiter = ',')]
+        exclude: Option<Vec<String>>,
         /// Do not install MCP servers declared by the package.
         #[arg(long)]
         no_mcp: bool,
@@ -123,8 +129,21 @@ fn run() -> Result<()> {
             git_ref,
             path,
             skills,
+            include,
+            exclude,
             no_mcp,
-        } => commands::cmd_add(&root, &url, git_ref, path, skills, no_mcp),
+        } => commands::cmd_add(
+            &root,
+            &url,
+            commands::AddOptions {
+                reference: git_ref,
+                path,
+                skills,
+                include,
+                exclude,
+                no_mcp,
+            },
+        ),
         Command::Remove { label } => commands::cmd_remove(&root, &label),
         Command::Update { label, yes } => commands::cmd_update(&root, label.as_deref(), yes),
         Command::Outdated => commands::cmd_outdated(&root),

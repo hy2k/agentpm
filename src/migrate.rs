@@ -75,6 +75,8 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
                     path,
                     git_ref: reference.to_string(),
                     skills,
+                    include: None,
+                    exclude: None,
                     mcp: true,
                 },
             );

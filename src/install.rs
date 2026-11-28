@@ -68,6 +68,8 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
             &checkout,
             dep.path.as_deref(),
             dep.skills.as_deref(),
+            dep.include.as_deref(),
+            dep.exclude.as_deref(),
         )?;
         for skill in &skills {
             if let Some(other) = names.insert(skill.name.clone(), label.clone()) {

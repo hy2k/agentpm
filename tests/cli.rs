@@ -67,6 +67,22 @@ fn source_repo(root: &Path) -> PathBuf {
         "---\nname: alpha\ndescription: Alpha skill\n---\n\nBody.\n",
     )
     .unwrap();
+    std::fs::write(repo.join("alpha/README.md"), "repo readme\n").unwrap();
+    std::fs::write(repo.join("alpha/SECURITY.md"), "security policy\n").unwrap();
+    std::fs::write(repo.join("alpha/screenshot.png"), "image\n").unwrap();
+    std::fs::write(repo.join("alpha/notes.md"), "skill notes\n").unwrap();
+    std::fs::create_dir_all(repo.join("alpha/agents")).unwrap();
+    std::fs::write(
+        repo.join("alpha/agents/openai.yaml"),
+        "interface:\n  display_name: Alpha\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.join("alpha/.github")).unwrap();
+    std::fs::write(
+        repo.join("alpha/.github/copilot-instructions.md"),
+        "repo metadata\n",
+    )
+    .unwrap();
     std::fs::write(
         repo.join(".mcp.json"),
         "{\n  \"mcpServers\": {\n    \"demo\": {\n      \"command\": \"demo-server\"\n    }\n  }\n}\n",
@@ -82,6 +98,13 @@ fn manifest(git_url: &str, mcp: bool) -> String {
     format!(
         "version = 1\n\n[dependencies.source]\ngit = \"{}\"\nref = \"v1.0.0\"\nmcp = {}\n",
         git_url, mcp
+    )
+}
+
+fn manifest_with_filters(git_url: &str, filters: &str) -> String {
+    format!(
+        "version = 1\n\n[dependencies.source]\ngit = \"{}\"\nref = \"v1.0.0\"\nmcp = false\n{}",
+        git_url, filters
     )
 }
 
@@ -104,6 +127,30 @@ fn install_check_tamper_and_prune() {
         .project
         .join(".agents/skills/alpha/SKILL.md")
         .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/notes.md")
+        .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/agents/openai.yaml")
+        .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/README.md")
+        .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/SECURITY.md")
+        .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/screenshot.png")
+        .is_file());
+    assert!(!fixture
+        .project
+        .join(".agents/skills/alpha/.github")
+        .exists());
     assert!(fixture.project.join("agentpm.lock").is_file());
 
     let output = fixture.run(&["check"]);
@@ -135,6 +182,73 @@ fn install_check_tamper_and_prune() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!fixture.project.join(".agents/skills/alpha").exists());
+}
+
+#[test]
+fn include_is_authoritative_and_keeps_skill_md() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_with_filters(&repo.display().to_string(), "include = [\"agents/**\"]\n"),
+    );
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/SKILL.md")
+        .is_file());
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/agents/openai.yaml")
+        .is_file());
+    assert!(!fixture
+        .project
+        .join(".agents/skills/alpha/notes.md")
+        .exists());
+    assert!(!fixture
+        .project
+        .join(".agents/skills/alpha/README.md")
+        .exists());
+}
+
+#[test]
+fn exclude_removes_named_files_but_keeps_the_rest() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_with_filters(
+            &repo.display().to_string(),
+            "exclude = [\"notes.md\", \"README.md\", \"SECURITY.md\", \"*.png\"]\n",
+        ),
+    );
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for name in ["notes.md", "README.md", "SECURITY.md", "screenshot.png"] {
+        assert!(
+            !fixture
+                .project
+                .join(".agents/skills/alpha")
+                .join(name)
+                .exists(),
+            "{name} should be excluded"
+        );
+    }
+    assert!(fixture
+        .project
+        .join(".agents/skills/alpha/agents/openai.yaml")
+        .is_file());
 }
 
 #[test]

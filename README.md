@@ -62,6 +62,8 @@ git    = "https://github.com/owner/skills"
 path   = "skills"
 ref    = "v1.2.0"
 skills = ["alpha", "beta"]
+include = ["SKILL.md", "agents/**"]   # optional strict allowlist
+exclude = ["notes.md"]                # optional extra omissions
 mcp    = true   # default; false skips the package's MCP servers
 ```
 
@@ -70,6 +72,18 @@ mcp    = true   # default; false skips the package's MCP servers
   skills (a root `SKILL.md` makes the repository one skill).
 - `skills` selects immediate child directories that contain `SKILL.md`; omit it
   to take every one.
+- `include` is a strict allowlist of glob patterns relative to each selected
+  skill directory. When present, only matching files are copied; `SKILL.md` is
+  always kept. Use it only when the skill's file set is known and maintained.
+- `exclude` adds glob patterns to the built-in denylist. The built-in list is
+  limited to repository metadata that cannot be skill content: `.github/**`,
+  `.gitignore`, and `.gitattributes`. `LICENSE` and `NOTICE` are kept.
+- Documents and media are not excluded by name. A skill may reference
+  `README.md`, `SECURITY.md`, or a root-level image, so omit them explicitly
+  with `exclude = ["README.md", "*.png"]` when they are repository-only.
+- Globs are relative to the skill directory. `*` does not cross `/`; use `**`
+  for recursive matches. A skill's arbitrary files (`agents/`, root Markdown,
+  scripts) are kept unless they match an exclusion.
 - `local` names directories under `target` that the tool must never touch. They
   are checked-in source: edit them directly, and the tool neither rewrites nor
   prunes them.

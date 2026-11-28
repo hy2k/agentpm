@@ -149,14 +149,25 @@ pub fn cmd_why(root: &Path, target: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_add(
-    root: &Path,
-    url: &str,
-    reference: Option<String>,
-    path: Option<String>,
-    skills: Option<Vec<String>>,
-    no_mcp: bool,
-) -> Result<()> {
+#[derive(Default)]
+pub struct AddOptions {
+    pub reference: Option<String>,
+    pub path: Option<String>,
+    pub skills: Option<Vec<String>>,
+    pub include: Option<Vec<String>>,
+    pub exclude: Option<Vec<String>>,
+    pub no_mcp: bool,
+}
+
+pub fn cmd_add(root: &Path, url: &str, options: AddOptions) -> Result<()> {
+    let AddOptions {
+        reference,
+        path,
+        skills,
+        include,
+        exclude,
+        no_mcp,
+    } = options;
     if !Manifest::exists(root) {
         Manifest {
             version: 1,
@@ -181,6 +192,8 @@ pub fn cmd_add(
         path,
         git_ref,
         skills,
+        include,
+        exclude,
         mcp: !no_mcp,
     };
     manifest.dependencies.insert(label.clone(), dep.clone());

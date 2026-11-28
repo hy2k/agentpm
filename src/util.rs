@@ -19,36 +19,33 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+pub fn copy_dir_filtered(src: &Path, dst: &Path, include: impl Fn(&Path) -> bool) -> Result<()> {
     std::fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
     for entry in walkdir::WalkDir::new(src).sort_by_file_name() {
         let entry = entry.with_context(|| format!("walking {}", src.display()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let rel = entry
             .path()
             .strip_prefix(src)
             .with_context(|| format!("relativising {}", entry.path().display()))?;
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        if rel
-            .components()
-            .any(|component| component.as_os_str() == ".git")
+        if rel.as_os_str().is_empty()
+            || rel
+                .components()
+                .any(|component| component.as_os_str() == ".git")
+            || !include(rel)
         {
             continue;
         }
         let target = dst.join(rel);
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target)
-                .with_context(|| format!("creating {}", target.display()))?;
-        } else if entry.file_type().is_file() {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
-            std::fs::copy(entry.path(), &target).with_context(|| {
-                format!("copying {} to {}", entry.path().display(), target.display())
-            })?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
         }
+        std::fs::copy(entry.path(), &target).with_context(|| {
+            format!("copying {} to {}", entry.path().display(), target.display())
+        })?;
     }
     Ok(())
 }

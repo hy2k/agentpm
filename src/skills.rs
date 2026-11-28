@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -6,12 +7,73 @@ use crate::git::canonical_repo_url;
 use crate::hash::file_sha256;
 use crate::lockfile::{DeployedFile, Lock};
 use crate::manifest::validate_skill_name;
-use crate::util::{copy_dir, relative_path, remove_empty_parents};
+use crate::util::{copy_dir_filtered, relative_path, remove_empty_parents};
+
+/// Repository metadata that cannot be skill content. Patterns are relative to
+/// the selected skill directory, and `*` does not cross `/`.
+///
+/// Name-based document and media patterns are deliberately absent: a skill may
+/// reference `README.md`, `SECURITY.md`, or a root-level image. Omit those with
+/// an explicit `exclude` entry instead of guessing by filename.
+const DEFAULT_EXCLUDES: &[&str] = &[".github/**", ".gitignore", ".gitattributes"];
 
 #[derive(Debug, Clone)]
 pub struct SkillSource {
     pub name: String,
     pub dir: PathBuf,
+    pub include: Option<Vec<String>>,
+    pub exclude: Vec<String>,
+}
+
+struct FileFilter {
+    include: Option<GlobSet>,
+    exclude: GlobSet,
+}
+
+impl FileFilter {
+    fn new(include: Option<&[String]>, exclude: &[String]) -> Result<Self> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in DEFAULT_EXCLUDES
+            .iter()
+            .copied()
+            .chain(exclude.iter().map(String::as_str))
+        {
+            let glob = GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .with_context(|| format!("invalid exclude pattern '{pattern}'"))?;
+            builder.add(glob);
+        }
+        let exclude = builder.build().context("building exclude patterns")?;
+        let include = match include {
+            Some(patterns) => {
+                let mut builder = GlobSetBuilder::new();
+                for pattern in patterns {
+                    let glob = GlobBuilder::new(pattern)
+                        .literal_separator(true)
+                        .build()
+                        .with_context(|| format!("invalid include pattern '{pattern}'"))?;
+                    builder.add(glob);
+                }
+                Some(builder.build().context("building include patterns")?)
+            }
+            None => None,
+        };
+        Ok(Self { include, exclude })
+    }
+
+    fn allows(&self, relative: &Path) -> bool {
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative == "SKILL.md" {
+            return true;
+        }
+        if self.exclude.is_match(&relative) {
+            return false;
+        }
+        self.include
+            .as_ref()
+            .map_or(true, |include| include.is_match(&relative))
+    }
 }
 
 /// Read the `name:` field from a SKILL.md frontmatter block.
@@ -71,6 +133,8 @@ pub fn select_skills(
     checkout: &Path,
     dep_path: Option<&str>,
     subset: Option<&[String]>,
+    include: Option<&[String]>,
+    exclude: Option<&[String]>,
 ) -> Result<Vec<SkillSource>> {
     let mut base = match dep_path {
         Some(path) => checkout.join(path),
@@ -116,6 +180,8 @@ pub fn select_skills(
         skills.push(SkillSource {
             name,
             dir: base.clone(),
+            include: None,
+            exclude: Vec::new(),
         });
     } else {
         let available = child_skills(&base)?;
@@ -141,6 +207,10 @@ pub fn select_skills(
             base.display()
         );
     }
+    for skill in &mut skills {
+        skill.include = include.map(|patterns| patterns.to_vec());
+        skill.exclude = exclude.unwrap_or_default().to_vec();
+    }
     Ok(skills)
 }
 
@@ -155,7 +225,12 @@ fn child_skills(base: &Path) -> Result<Vec<SkillSource>> {
         if dir.join("SKILL.md").is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
             validate_skill_name(&name)?;
-            available.push(SkillSource { name, dir });
+            available.push(SkillSource {
+                name,
+                dir,
+                include: None,
+                exclude: Vec::new(),
+            });
         }
     }
     available.sort_by(|a, b| a.name.cmp(&b.name));
@@ -202,7 +277,10 @@ pub fn deploy(
             continue;
         }
         let staged = staging.join(&skill.name);
-        copy_dir(&skill.dir, &staged).with_context(|| format!("staging skill '{}'", skill.name))?;
+        let filter = FileFilter::new(skill.include.as_deref(), &skill.exclude)
+            .with_context(|| format!("building filters for skill '{}'", skill.name))?;
+        copy_dir_filtered(&skill.dir, &staged, |relative| filter.allows(relative))
+            .with_context(|| format!("staging skill '{}'", skill.name))?;
         if destination.exists() {
             let recorded = old_lock
                 .map(|lock| recorded_matches(root, target, lock, &skill.name))
@@ -354,6 +432,8 @@ mod tests {
             dir.path(),
             None,
             Some(&subset),
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(skills.len(), 1);
@@ -367,7 +447,16 @@ mod tests {
             &dir.path().join("SKILL.md"),
             "---\nname: custom-name\ndescription: A\n---\n",
         );
-        let skills = select_skills("x", "https://github.com/o/x", dir.path(), None, None).unwrap();
+        let skills = select_skills(
+            "x",
+            "https://github.com/o/x",
+            dir.path(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(skills[0].name, "custom-name");
     }
 }

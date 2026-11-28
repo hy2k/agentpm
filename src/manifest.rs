@@ -28,6 +28,15 @@ pub struct Dependency {
     pub git_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
+    /// Strict allowlist of glob patterns relative to each selected skill
+    /// directory. When present, only matching files are deployed; `SKILL.md`
+    /// is always kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Additional glob patterns to omit, relative to each selected skill
+    /// directory. Applied after the built-in repository-document denylist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
     #[serde(default = "default_true")]
     pub mcp: bool,
 }
@@ -88,6 +97,8 @@ impl Manifest {
                     validate_skill_name(skill)?;
                 }
             }
+            validate_patterns(label, "include", dep.include.as_deref())?;
+            validate_patterns(label, "exclude", dep.exclude.as_deref())?;
         }
         Ok(())
     }
@@ -120,11 +131,13 @@ impl Manifest {
         }
         table["ref"] = value(dep.git_ref.clone());
         if let Some(skills) = &dep.skills {
-            let mut array = toml_edit::Array::new();
-            for skill in skills {
-                array.push(skill.clone());
-            }
-            table["skills"] = value(array);
+            table["skills"] = value(toml_array(skills));
+        }
+        if let Some(include) = &dep.include {
+            table["include"] = value(toml_array(include));
+        }
+        if let Some(exclude) = &dep.exclude {
+            table["exclude"] = value(toml_array(exclude));
         }
         if !dep.mcp {
             table["mcp"] = value(false);
@@ -166,6 +179,41 @@ impl Manifest {
         dep["ref"] = value(new_ref);
         crate::util::atomic_write(&path, doc.to_string().as_bytes())
     }
+}
+
+fn toml_array(values: &[String]) -> toml_edit::Array {
+    let mut array = toml_edit::Array::new();
+    for value in values {
+        array.push(value.clone());
+    }
+    array
+}
+
+fn validate_patterns(label: &str, field: &str, patterns: Option<&[String]>) -> Result<()> {
+    let Some(patterns) = patterns else {
+        return Ok(());
+    };
+    for pattern in patterns {
+        if pattern.trim().is_empty() {
+            bail!("dependency '{label}' has an empty {field} pattern");
+        }
+        if pattern.starts_with('/') || pattern.starts_with('\\') {
+            bail!("dependency '{label}' {field} pattern must be relative: {pattern}");
+        }
+        if pattern
+            .split(['/', '\\'])
+            .any(|component| component == "..")
+        {
+            bail!("dependency '{label}' {field} pattern must not contain '..': {pattern}");
+        }
+        globset::GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .build()
+            .with_context(|| {
+                format!("dependency '{label}' has an invalid {field} pattern: {pattern}")
+            })?;
+    }
+    Ok(())
 }
 
 pub fn validate_relative(value: &str, what: &str) -> Result<()> {

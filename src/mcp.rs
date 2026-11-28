@@ -296,6 +296,8 @@ mod tests {
             path: None,
             git_ref: "v1".into(),
             skills: None,
+            include: None,
+            exclude: None,
             mcp: true,
         };
         let sync = sync(
