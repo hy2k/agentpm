@@ -77,7 +77,10 @@ fn set_enabled(value: &mut Value, enabled: bool) {
     }
 }
 
-fn package_servers(checkout: &Path, dep_path: Option<&str>) -> Result<BTreeMap<String, Value>> {
+pub(crate) fn package_servers(
+    checkout: &Path,
+    dep_path: Option<&str>,
+) -> Result<BTreeMap<String, Value>> {
     let mut found = BTreeMap::new();
     let mut roots = vec![checkout.to_path_buf()];
     if let Some(path) = dep_path {

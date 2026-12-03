@@ -71,7 +71,8 @@ struct AddArgs {
     /// Comma-separated extra files to omit.
     #[arg(long, value_delimiter = ',')]
     exclude: Option<Vec<String>>,
-    /// Do not install MCP servers declared by the package. Required with `global`.
+    /// Do not install MCP servers declared by the package. Global mode requires
+    /// this only when the package declares MCP servers.
     #[arg(long)]
     no_mcp: bool,
 }

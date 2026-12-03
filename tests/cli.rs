@@ -744,17 +744,37 @@ fn global_non_default_target_warns_on_install_and_check() {
 }
 
 #[test]
-fn global_add_creates_manifest_and_requires_no_mcp() {
+fn global_add_auto_disables_mcp_for_skill_only_repo() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    git(&repo, &["rm", "-q", ".mcp.json"]);
+    git(&repo, &["commit", "-q", "-m", "skills only"]);
+    let url = repo.display().to_string();
+
+    let output = fixture.run_global(&["global", "add", &url, "--skills", "alpha"]);
+    assert!(
+        output.status.success(),
+        "global add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest =
+        std::fs::read_to_string(fixture.xdg_config.join("agentpm/agentpm.toml")).unwrap();
+    assert!(manifest.contains("mcp = false"));
+    assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
+    assert!(fixture.xdg_state.join("agentpm/agentpm.lock").is_file());
+}
+
+#[test]
+fn global_add_rejects_package_mcp_without_no_mcp() {
     let fixture = Fixture::new();
     let repo = source_repo(fixture._root.path());
     let url = repo.display().to_string();
 
-    let output = fixture.run_global(&["global", "add", &url]);
-    assert!(
-        !output.status.success(),
-        "global add without --no-mcp passed"
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--no-mcp"));
+    let output = fixture.run_global(&["global", "add", &url, "--skills", "alpha"]);
+    assert!(!output.status.success(), "global add of MCP package passed");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("declares MCP servers"), "{stderr}");
+    assert!(stderr.contains("--no-mcp"), "{stderr}");
     assert!(!fixture.xdg_config.join("agentpm/agentpm.toml").exists());
 
     let output = fixture.run_global(&["global", "add", &url, "--skills", "alpha", "--no-mcp"]);
@@ -763,9 +783,7 @@ fn global_add_creates_manifest_and_requires_no_mcp() {
         "global add failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(fixture.xdg_config.join("agentpm/agentpm.toml").is_file());
     assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
-    assert!(fixture.xdg_state.join("agentpm/agentpm.lock").is_file());
 }
 
 #[test]

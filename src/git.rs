@@ -272,6 +272,35 @@ fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Expand `owner/repo` to a github.com URL. URLs, SSH remotes, and local paths
+/// pass through unchanged.
+pub fn expand_repo_url(url: &str) -> String {
+    let value = url.trim().trim_end_matches('/');
+    let has_scheme = value.contains("://");
+    if value.is_empty()
+        || has_scheme
+        || value.starts_with("git@")
+        || value.starts_with('/')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.starts_with('~')
+    {
+        return value.to_string();
+    }
+    let mut parts = value.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return value.to_string();
+    };
+    if owner.is_empty() || repo.is_empty() || owner.contains(':') {
+        return value.to_string();
+    }
+    if repo.ends_with(".git") {
+        format!("https://github.com/{owner}/{repo}")
+    } else {
+        format!("https://github.com/{owner}/{repo}.git")
+    }
+}
+
 /// `owner/repo` for github.com, otherwise `host/owner/repo`.
 pub fn canonical_repo_url(url: &str) -> String {
     let mut value = url.trim().to_string();
@@ -324,6 +353,29 @@ mod tests {
         }
         for tag in ["stable", "nightly", "lts", "v1.2", "v1.2.3-rc1", "v.1.2.3"] {
             assert!(!is_release_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn expands_github_shorthand() {
+        assert_eq!(
+            expand_repo_url("janestreet/agent_skills"),
+            "https://github.com/janestreet/agent_skills.git"
+        );
+        assert_eq!(
+            expand_repo_url("janestreet/agent_skills.git"),
+            "https://github.com/janestreet/agent_skills.git"
+        );
+        for unchanged in [
+            "https://github.com/a/b",
+            "git@github.com:a/b.git",
+            "gitlab.com/a/b",
+            "/tmp/a/b",
+            "./a/b",
+            "../a/b",
+            "source",
+        ] {
+            assert_eq!(expand_repo_url(unchanged), unchanged);
         }
     }
 

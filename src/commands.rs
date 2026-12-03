@@ -1,7 +1,9 @@
 use anyhow::{bail, Context, Result};
 
 use crate::check::{check, CheckReport};
-use crate::git::{canonical_repo_url, is_full_sha, is_release_tag, GitCache, RefKind};
+use crate::git::{
+    canonical_repo_url, expand_repo_url, is_full_sha, is_release_tag, GitCache, RefKind,
+};
 use crate::install::{install, InstallOptions};
 use crate::layout::Layout;
 use crate::lockfile::Lock;
@@ -202,9 +204,7 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         exclude,
         no_mcp,
     } = options;
-    if layout.is_global() && !no_mcp {
-        bail!("global mode has no MCP target; pass --no-mcp");
-    }
+    let url = expand_repo_url(url);
     let existing = if Manifest::exists(layout.manifest()) {
         Some(Manifest::load(layout.manifest())?)
     } else {
@@ -215,37 +215,54 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         .map(|manifest| manifest.target.clone())
         .unwrap_or_else(|| DEFAULT_TARGET.to_string());
     layout.ensure_global_dirs(&target)?;
-    if existing.is_none() {
-        Manifest {
-            version: 1,
-            target: DEFAULT_TARGET.to_string(),
-            local: Vec::new(),
-            dependencies: Default::default(),
-        }
-        .save(layout.manifest())?;
-    }
-    let mut manifest = Manifest::load(layout.manifest())?;
-    let label = default_label(url);
+    let was_missing = existing.is_none();
+    let mut manifest = existing.unwrap_or_else(|| Manifest {
+        version: 1,
+        target: DEFAULT_TARGET.to_string(),
+        local: Vec::new(),
+        dependencies: Default::default(),
+    });
+    let label = default_label(&url);
     if manifest.dependencies.contains_key(&label) {
         bail!("dependency '{label}' already exists");
     }
     let cache = GitCache::new()?;
     let git_ref = match reference {
         Some(reference) => reference,
-        None => cache.default_branch_commit(url)?,
+        None => cache.default_branch_commit(&url)?,
+    };
+    let mcp = if layout.is_global() {
+        if !no_mcp {
+            let commit = cache.resolve(&url, &git_ref, false)?;
+            let checkout = cache.checkout(&url, &commit, false)?;
+            let servers = mcp::package_servers(&checkout, path.as_deref())?;
+            if !servers.is_empty() {
+                bail!(
+                    "repository declares MCP servers ({}); pass --no-mcp to ignore them in global mode",
+                    servers.keys().cloned().collect::<Vec<_>>().join(", ")
+                );
+            }
+        }
+        false
+    } else {
+        !no_mcp
     };
     let dep = Dependency {
-        git: url.to_string(),
+        git: url,
         path,
         git_ref,
         skills,
         include,
         exclude,
-        mcp: !no_mcp,
+        mcp,
     };
     manifest.dependencies.insert(label.clone(), dep.clone());
     manifest.validate()?;
-    Manifest::edit_upsert(layout.manifest(), &label, &dep)?;
+    if was_missing {
+        manifest.save(layout.manifest())?;
+    } else {
+        Manifest::edit_upsert(layout.manifest(), &label, &dep)?;
+    }
     println!("added '{label}'");
     install(
         layout,

@@ -38,6 +38,7 @@ Releases are produced by `cargo-dist`; install a release binary with mise:
 
 ```sh
 agentpm add https://github.com/owner/skills --ref v1.2.0
+agentpm add owner/skills --ref v1.2.0   # github.com shorthand
 agentpm install
 agentpm check
 agentpm list
@@ -50,7 +51,7 @@ Global (user-level) skills use the same commands under `global`:
 
 ```sh
 agentpm global init          # host-only, before a sandbox can grant the paths
-agentpm global add https://github.com/owner/skills --ref <sha> --no-mcp
+agentpm global add owner/skills --ref <sha>   # add --no-mcp if the package declares MCP
 agentpm global install
 agentpm global check
 agentpm global list
@@ -117,7 +118,9 @@ mcp    = true   # default; false skips the package's MCP servers
 - base: `$HOME`; the manifest's relative `target` resolves below it, so the
   default `.agents/skills` deploys to `$HOME/.agents/skills`
 - MCP is rejected: no cross-harness global MCP file exists, so a dependency with
-  `mcp = true` fails `global install`, and `global add` requires `--no-mcp`.
+  `mcp = true` fails `global install`. `global add` checks the package first:
+  skill-only packages are added with `mcp = false` without needing `--no-mcp`;
+  a package that declares MCP servers is rejected unless `--no-mcp` is passed.
 - `global init` is an optional, idempotent host bootstrap. It creates the
   manifest directory, the lock directory, and the resolved target, printing
   each path as created or existing. It writes no manifest. A sandbox cannot
