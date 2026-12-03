@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#MISE description="Cut a release: version bumps, README pin, checks, commit, tag"
+#USAGE arg "<version>" help="Version to release, without the leading v"
+
+set -euo pipefail
+
+fail() {
+  printf 'release: %s\n' "$*" >&2
+  exit 1
+}
+
+version="${1:-}"
+version="${version#v}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must be X.Y.Z, got '${1:-}'"
+
+cd "$(git rev-parse --show-toplevel)" || fail "not inside a git work tree"
+tag="v$version"
+
+[[ -z "$(git status --porcelain)" ]] || fail "working tree is not clean; commit or stash first"
+[[ -f Cargo.toml && -f Cargo.lock && -f README.md ]] || fail "missing a release file"
+
+current="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)"
+[[ -n "$current" ]] || fail "cannot read version from Cargo.toml"
+[[ "$current" != "$version" ]] || fail "Cargo.toml already says $version"
+
+if [[ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]]; then
+  fail "$version is not greater than the current $current"
+fi
+
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null && fail "tag $tag already exists locally"
+newest_local="$(git tag -l 'v*' --sort=-v:refname | head -1)"
+[[ "$newest_local" == "v$current" ]] ||
+  fail "newest local tag is $newest_local, not v$current"
+
+origin_newest="$(
+  git ls-remote --tags --refs origin 'refs/tags/v*' 2>/dev/null |
+    awk -F/ '{print $3}' | sort -V | tail -1
+)" || true
+[[ -n "$origin_newest" ]] || fail "cannot read tags from origin; check network and remote"
+[[ "$origin_newest" == "v$current" ]] ||
+  fail "origin's newest tag is $origin_newest, not v$current"
+
+mapfile -t subjects < <(git log --format='%s' "v$current..HEAD")
+[[ "${#subjects[@]}" -gt 0 ]] || fail "no commits since v$current"
+
+# Bump Cargo.toml, Cargo.lock's agentpm entry, and the README install pin.
+sed -i "0,/^version = \"[^\"]*\"$/s//version = \"$version\"/" Cargo.toml
+sed -i "/^name = \"agentpm\"$/,/^version = / s/^version = \"[^\"]*\"$/version = \"$version\"/" Cargo.lock
+sed -i -E "s|(\"github:hy2k/agentpm\" = \")[0-9]+\.[0-9]+\.[0-9]+(\")|\1$version\2|" README.md
+
+grep -q "^version = \"$version\"$" Cargo.toml || fail "Cargo.toml was not bumped"
+awk -v v="$version" '
+  /^name = "agentpm"$/ { found = 1; next }
+  found { if ($0 == "version = \"" v "\"") ok = 1; found = 0 }
+  END { exit !ok }
+' Cargo.lock || fail "Cargo.lock was not bumped"
+grep -q "\"github:hy2k/agentpm\" = \"$version\"" README.md ||
+  fail "README has no $version install pin"
+! grep -q "^version = \"$current\"$" Cargo.toml || fail "Cargo.toml still says $current"
+
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+
+body="$(printf -- '- %s\n' "${subjects[@]}")"
+git add Cargo.toml Cargo.lock README.md
+git commit -m "chore(release): $version" -m "$body"
+git tag "$tag"
+
+printf '\nReleased %s locally. Publish with:\n  git push origin %s\n  git push origin %s\n' \
+  "$tag" "$(git rev-parse --abbrev-ref HEAD)" "$tag"

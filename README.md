@@ -187,7 +187,17 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
-No CI is configured; run the three commands above before tagging.
+No test CI is configured; the release task runs the checks above. Cut a release
+with:
+
+```sh
+mise run release X.Y.Z
+```
+
+The task verifies the worktree and tags, bumps `Cargo.toml`, `Cargo.lock`, and
+the README install pin, runs the checks, commits `chore(release): X.Y.Z`, and
+tags `vX.Y.Z`. It never pushes; publish the branch and tag separately as
+printed.
 
 ## Licence
 
