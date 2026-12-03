@@ -119,9 +119,13 @@ fn source_repo(root: &Path) -> PathBuf {
 }
 
 fn manifest(git_url: &str, mcp: bool) -> String {
+    manifest_ref(git_url, "v1.0.0", mcp)
+}
+
+fn manifest_ref(git_url: &str, reference: &str, mcp: bool) -> String {
     format!(
-        "version = 1\n\n[dependencies.source]\ngit = \"{}\"\nref = \"v1.0.0\"\nmcp = {}\n",
-        git_url, mcp
+        "version = 1\n\n[dependencies.source]\ngit = \"{}\"\nref = \"{}\"\nmcp = {}\n",
+        git_url, reference, mcp
     )
 }
 
@@ -206,6 +210,299 @@ fn install_check_tamper_and_prune() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!fixture.project.join(".agents/skills/alpha").exists());
+}
+
+#[test]
+fn tag_wins_over_same_named_branch() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    git(&repo, &["tag", "stable"]);
+    let tag_commit = git(&repo, &["rev-parse", "stable"]).trim().to_string();
+
+    git(&repo, &["checkout", "-q", "-b", "stable"]);
+    git(
+        &repo,
+        &["commit", "--allow-empty", "-q", "-m", "branch ahead"],
+    );
+    let branch_commit = git(&repo, &["rev-parse", "refs/heads/stable"])
+        .trim()
+        .to_string();
+    git(&repo, &["checkout", "-q", "main"]);
+
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "stable", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, tag_commit);
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("everything is up to date"));
+
+    git(&repo, &["tag", "-f", "stable", &branch_commit]);
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!(
+        "source@stable ({} -> {})",
+        &tag_commit[..7],
+        &branch_commit[..7]
+    )));
+}
+
+#[test]
+fn install_re_resolves_floating_refs() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "main", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+    let after = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    assert!(fixture.run(&["install"]).status.success());
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, after);
+}
+
+#[test]
+fn update_reconciles_lock_ref_drift() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    git(&repo, &["tag", "stable"]);
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "main", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "stable", false),
+    );
+
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(
+        output.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("lock ref main -> stable"));
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().git_ref, "stable");
+    assert!(fixture.run(&["check"]).status.success());
+}
+
+#[test]
+fn unknown_non_sha_ref_is_manual() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "nope", false),
+    );
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skipped source@nope"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("everything is up to date"));
+
+    let manifest_before = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
+        manifest_before
+    );
+}
+
+#[test]
+fn release_tag_force_move_refreshes_lock() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "v1.0.0", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    let before = git(&repo, &["rev-parse", "v1.0.0"]).trim().to_string();
+
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+    let after = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&repo, &["tag", "-f", "v1.0.0"]);
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!(
+        "source@v1.0.0 ({} -> {})",
+        &before[..7],
+        &after[..7]
+    )));
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(output.status.success());
+    let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    assert!(manifest.contains("ref = \"v1.0.0\""));
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, after);
+}
+
+#[test]
+fn update_tracks_branch_tip() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "main", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    let before = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+    let after = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let expected = format!("source@main ({} -> {})", &before[..7], &after[..7]);
+    let manifest_before = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    let lock_before = std::fs::read_to_string(fixture.project.join("agentpm.lock")).unwrap();
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&expected),
+        "outdated did not report the branch move: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
+        manifest_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.lock")).unwrap(),
+        lock_before
+    );
+
+    let output = fixture.run(&["update"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("re-run with --yes"));
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
+        manifest_before
+    );
+
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(
+        output.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
+        manifest_before
+    );
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, after);
+}
+
+#[test]
+fn update_tracks_moving_tag() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    git(&repo, &["tag", "stable"]);
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "stable", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    let before = git(&repo, &["rev-parse", "stable"]).trim().to_string();
+
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+    git(&repo, &["tag", "-f", "stable"]);
+    let after = git(&repo, &["rev-parse", "stable"]).trim().to_string();
+    let expected = format!("source@stable ({} -> {})", &before[..7], &after[..7]);
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&expected));
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(
+        output.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    assert!(manifest.contains("ref = \"stable\""));
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, after);
+}
+
+#[test]
+fn update_moves_release_tag_ref() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "v1.0.0", false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+    git(&repo, &["tag", "v1.0.1"]);
+    let after = git(&repo, &["rev-parse", "v1.0.1"]).trim().to_string();
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("source@v1.0.0 -> v1.0.1"));
+
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(
+        output.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    assert!(manifest.contains("ref = \"v1.0.1\""));
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock.dependency("source").unwrap().commit, after);
+}
+
+#[test]
+fn manual_sha_pins_are_skipped() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), &sha, false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+    git(&repo, &["commit", "--allow-empty", "-q", "-m", "second"]);
+
+    let output = fixture.run(&["outdated"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a branch or tag"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("everything is up to date"));
+
+    let manifest_before = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    let output = fixture.run(&["update", "--yes"]);
+    assert!(output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
+        manifest_before
+    );
 }
 
 #[test]

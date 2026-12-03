@@ -78,7 +78,16 @@ exclude = ["notes.md"]                # optional extra omissions
 mcp    = true   # default; false skips the package's MCP servers
 ```
 
-- `ref` is a tag or a full 40-character commit. Branches are rejected by design.
+- `ref` is a branch, tag, or full 40-character commit. Branch and tag refs
+  resolve again on each `install`; `update` reports and applies their movement.
+  A full SHA stays manual: no branch or tag identity is inferred.
+- A strict release tag (`v1.2.3`) advances to the newest release tag on
+  `update`; `stable`, `nightly`, `lts`, and branch refs keep their ref text and
+  refresh the locked commit to the current target. `outdated` prints
+  `dep@v1.0.0 -> v1.0.1` for a release tag and `dep@ref (old -> new)` for a
+  moved tag or branch.
+- `add` with no `--ref` stores the default branch commit, so tracking a moving
+  branch or tag is an explicit `--ref` choice.
 - `path` selects a subdirectory; omit it for a repository whose root holds the
   skills (a root `SKILL.md` makes the repository one skill).
 - `skills` selects immediate child directories that contain `SKILL.md`; omit it
@@ -143,7 +152,7 @@ CRLF normalised to LF so the lock is stable across platforms.
 | `check` | Drift, orphans, dangling `skill://` references, frontmatter, MCP approval |
 | `list` | Dependencies grouped with their skills and servers |
 | `add` / `remove` | Edit the manifest and install |
-| `update` / `outdated` | Move tag pins to the newest tag; report without writing |
+| `update` / `outdated` | Refresh branch, moving-tag, and version refs; `outdated` reports without writing |
 | `why` | Which dependency owns a path or server |
 | `global <command>` | Same operations against the XDG config/state files and `$HOME/.agents/skills`; no MCP |
 | `migrate` | Import an APM project |

@@ -1,4 +1,6 @@
 use anyhow::{bail, Context, Result};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -7,6 +9,9 @@ use crate::util::cache_dir;
 
 pub struct GitCache {
     root: PathBuf,
+    /// URLs already fetched or cloned by this instance, so a command that
+    /// resolves several refs for one dependency performs one network fetch.
+    fetched: RefCell<HashSet<String>>,
 }
 
 impl GitCache {
@@ -16,7 +21,10 @@ impl GitCache {
             .with_context(|| format!("creating {}", root.join("repos").display()))?;
         std::fs::create_dir_all(root.join("checkouts"))
             .with_context(|| format!("creating {}", root.join("checkouts").display()))?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            fetched: RefCell::new(HashSet::new()),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -34,8 +42,10 @@ impl GitCache {
 
     fn ensure_repo(&self, url: &str, offline: bool) -> Result<PathBuf> {
         let dir = self.repo_dir(url);
+        let key = url.to_string();
         if dir.join("HEAD").is_file() {
-            if !offline {
+            let already_fetched = self.fetched.borrow().contains(&key);
+            if !offline && !already_fetched {
                 let git_dir = dir.display().to_string();
                 run_git(
                     None,
@@ -47,9 +57,11 @@ impl GitCache {
                         "--force",
                         "--prune",
                         "origin",
+                        "+refs/heads/*:refs/heads/*",
                     ],
                 )
                 .with_context(|| format!("fetching {url}"))?;
+                self.fetched.borrow_mut().insert(key);
             }
             return Ok(dir);
         }
@@ -63,6 +75,7 @@ impl GitCache {
         run_git(None, &["clone", "--bare", "--quiet", url, tmp_str.as_str()])
             .with_context(|| format!("cloning {url}"))?;
         std::fs::rename(&tmp, &dir).with_context(|| format!("installing cache for {url}"))?;
+        self.fetched.borrow_mut().insert(key);
         Ok(dir)
     }
 
@@ -158,6 +171,64 @@ impl GitCache {
         tags.sort_by(|a, b| version_cmp(a, b));
         Ok(tags)
     }
+
+    /// Release tags in version order, oldest first. Prerelease and alias tags
+    /// such as `stable` are excluded.
+    pub fn release_tags(&self, url: &str, offline: bool) -> Result<Vec<String>> {
+        let mut tags = self.tags(url, offline)?;
+        tags.retain(|tag| is_release_tag(tag));
+        Ok(tags)
+    }
+
+    /// Classify a ref by its Git namespace. A tag wins when a branch and a tag
+    /// share the name, matching `git rev-parse`'s lookup order.
+    pub fn ref_kind(&self, url: &str, reference: &str, offline: bool) -> Result<RefKind> {
+        let repo = self.ensure_repo(url, offline)?;
+        let git_dir = repo.display().to_string();
+        if git_ref_exists(&git_dir, &format!("refs/tags/{reference}"))? {
+            return Ok(RefKind::Tag);
+        }
+        if git_ref_exists(&git_dir, &format!("refs/heads/{reference}"))? {
+            return Ok(RefKind::Branch);
+        }
+        Ok(RefKind::Manual)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Branch,
+    Tag,
+    /// A full SHA, a short SHA, or a ref that exists in neither namespace.
+    Manual,
+}
+
+/// Strict release tags: `v?X.Y.Z` with no prerelease or build suffix. Other
+/// tags are moving aliases, not versioned releases.
+pub fn is_release_tag(value: &str) -> bool {
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let mut parts = value.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(major), Some(minor), Some(patch), None) => [major, minor, patch]
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+        _ => false,
+    }
+}
+
+fn git_ref_exists(git_dir: &str, reference: &str) -> Result<bool> {
+    let status = Command::new("git")
+        .args([
+            "--git-dir",
+            git_dir,
+            "show-ref",
+            "--verify",
+            "--quiet",
+            reference,
+        ])
+        .status()
+        .context("running git show-ref")?;
+    Ok(status.success())
 }
 
 pub fn is_full_sha(value: &str) -> bool {
@@ -244,6 +315,16 @@ mod tests {
             canonical_repo_url("https://gitlab.com/a/b"),
             "gitlab.com/a/b"
         );
+    }
+
+    #[test]
+    fn recognises_release_tags() {
+        for tag in ["v1.2.3", "1.2.3", "v0.0.1"] {
+            assert!(is_release_tag(tag), "{tag}");
+        }
+        for tag in ["stable", "nightly", "lts", "v1.2", "v1.2.3-rc1", "v.1.2.3"] {
+            assert!(!is_release_tag(tag), "{tag}");
+        }
     }
 
     #[test]

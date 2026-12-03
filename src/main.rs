@@ -56,7 +56,7 @@ struct ListArgs {
 struct AddArgs {
     /// Git URL or owner/repo shorthand.
     url: String,
-    /// Tag or full commit. Defaults to the remote default branch commit.
+    /// Branch, tag, or full commit. Defaults to the remote default branch commit.
     #[arg(long = "ref")]
     git_ref: Option<String>,
     /// Subdirectory inside the repository.
@@ -114,9 +114,9 @@ enum Command {
     Add(AddArgs),
     /// Remove a dependency, then install (pruning its recorded files).
     Remove(RemoveArgs),
-    /// Move tag refs to the newest tag and reinstall.
+    /// Refresh branch, tag, and version refs; reinstall.
     Update(UpdateArgs),
-    /// Report newer tags without changing anything.
+    /// Report newer version tags and moved refs without changing anything.
     Outdated,
     /// Explain which dependency owns a path or MCP server.
     Why(WhyArgs),
@@ -148,9 +148,9 @@ enum GlobalCommand {
     Add(AddArgs),
     /// Remove a dependency, then install (pruning its recorded files).
     Remove(RemoveArgs),
-    /// Move tag refs to the newest tag and reinstall.
+    /// Refresh branch, tag, and version refs; reinstall.
     Update(UpdateArgs),
-    /// Report newer tags without changing anything.
+    /// Report newer version tags and moved refs without changing anything.
     Outdated,
     /// Explain which dependency owns a deployed path.
     Why(WhyArgs),

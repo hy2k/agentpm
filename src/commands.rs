@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 
 use crate::check::{check, CheckReport};
-use crate::git::{canonical_repo_url, is_full_sha, GitCache};
+use crate::git::{canonical_repo_url, is_full_sha, is_release_tag, GitCache, RefKind};
 use crate::install::{install, InstallOptions};
 use crate::layout::Layout;
 use crate::lockfile::Lock;
@@ -268,6 +268,7 @@ pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
 
 pub fn cmd_update(layout: &Layout, label: Option<&str>, yes: bool) -> Result<()> {
     let manifest = Manifest::load(layout.manifest())?;
+    let old_lock = Lock::load(layout.lock())?;
     let cache = GitCache::new()?;
     let labels: Vec<String> = match label {
         Some(label) => {
@@ -278,51 +279,102 @@ pub fn cmd_update(layout: &Layout, label: Option<&str>, yes: bool) -> Result<()>
         }
         None => manifest.dependencies.keys().cloned().collect(),
     };
-    let mut changes = Vec::new();
+    let mut reports = Vec::new();
+    let mut edits = Vec::new();
+    let mut refresh = false;
+    let mut skipped = Vec::new();
     for label in labels {
         let dep = &manifest.dependencies[&label];
         if is_full_sha(&dep.git_ref) {
+            skipped.push(format!("{label}@{}", dep.git_ref));
             continue;
         }
-        let tags = cache.tags(&dep.git, false)?;
-        let Some(newest) = tags.last() else {
-            continue;
-        };
-        if newest != &dep.git_ref {
-            changes.push((label, dep.git_ref.clone(), newest.clone()));
+        match cache.ref_kind(&dep.git, &dep.git_ref, false)? {
+            RefKind::Manual => skipped.push(format!("{label}@{}", dep.git_ref)),
+            RefKind::Tag if is_release_tag(&dep.git_ref) => {
+                let tags = cache.release_tags(&dep.git, false)?;
+                if let Some(newest) = tags.last() {
+                    if newest != &dep.git_ref {
+                        reports.push(format!("{label}@{} -> {newest}", dep.git_ref));
+                        edits.push((label.clone(), newest.clone()));
+                        continue;
+                    }
+                }
+                let target = cache.resolve(&dep.git, &dep.git_ref, false)?;
+                if let Some(report) = drift_report(old_lock.as_ref(), &label, &dep.git_ref, &target)
+                {
+                    reports.push(report);
+                    refresh = true;
+                }
+            }
+            RefKind::Tag | RefKind::Branch => {
+                let target = cache.resolve(&dep.git, &dep.git_ref, false)?;
+                if let Some(report) = drift_report(old_lock.as_ref(), &label, &dep.git_ref, &target)
+                {
+                    reports.push(report);
+                    refresh = true;
+                }
+            }
         }
     }
-    if changes.is_empty() {
+    for item in skipped {
+        eprintln!("skipped {item}: not a branch or tag");
+    }
+    if reports.is_empty() {
         println!("everything is up to date");
         return Ok(());
     }
-    for (label, old, new) in &changes {
-        println!("{label}: {old} -> {new}");
+    for report in &reports {
+        println!("{report}");
     }
     if !yes {
         println!("re-run with --yes to apply");
         return Ok(());
     }
-    for (label, _, new) in &changes {
-        Manifest::edit_set_ref(layout.manifest(), label, new)?;
+    for (label, new_ref) in &edits {
+        Manifest::edit_set_ref(layout.manifest(), label, new_ref)?;
     }
-    install(layout, &InstallOptions::default())?;
+    if !edits.is_empty() || refresh {
+        install(layout, &InstallOptions::default())?;
+    }
     Ok(())
 }
 
 pub fn cmd_outdated(layout: &Layout) -> Result<()> {
     let manifest = Manifest::load(layout.manifest())?;
+    let old_lock = Lock::load(layout.lock())?;
     let cache = GitCache::new()?;
     let mut any = false;
     for (label, dep) in &manifest.dependencies {
         if is_full_sha(&dep.git_ref) {
+            eprintln!("skipped {label}@{}: not a branch or tag", dep.git_ref);
             continue;
         }
-        let tags = cache.tags(&dep.git, false)?;
-        if let Some(newest) = tags.last() {
-            if newest != &dep.git_ref {
-                any = true;
-                println!("{label}: {} -> {newest}", dep.git_ref);
+        match cache.ref_kind(&dep.git, &dep.git_ref, false)? {
+            RefKind::Manual => eprintln!("skipped {label}@{}: not a branch or tag", dep.git_ref),
+            RefKind::Tag if is_release_tag(&dep.git_ref) => {
+                let tags = cache.release_tags(&dep.git, false)?;
+                if let Some(newest) = tags.last() {
+                    if newest != &dep.git_ref {
+                        any = true;
+                        println!("{label}@{} -> {newest}", dep.git_ref);
+                        continue;
+                    }
+                }
+                let target = cache.resolve(&dep.git, &dep.git_ref, false)?;
+                if let Some(report) = drift_report(old_lock.as_ref(), label, &dep.git_ref, &target)
+                {
+                    any = true;
+                    println!("{report}");
+                }
+            }
+            RefKind::Tag | RefKind::Branch => {
+                let target = cache.resolve(&dep.git, &dep.git_ref, false)?;
+                if let Some(report) = drift_report(old_lock.as_ref(), label, &dep.git_ref, &target)
+                {
+                    any = true;
+                    println!("{report}");
+                }
             }
         }
     }
@@ -330,6 +382,34 @@ pub fn cmd_outdated(layout: &Layout) -> Result<()> {
         println!("everything is up to date");
     }
     Ok(())
+}
+
+fn drift_report(lock: Option<&Lock>, label: &str, reference: &str, target: &str) -> Option<String> {
+    let locked = lock.and_then(|lock| lock.dependency(label));
+    let old = locked.map(|dep| dep.commit.clone());
+    let ref_changed = locked.is_some_and(|dep| dep.git_ref != reference);
+    if old.as_deref() == Some(target) && !ref_changed {
+        return None;
+    }
+    if old.as_deref() == Some(target) {
+        return Some(format!(
+            "{label}: lock ref {} -> {reference}",
+            locked.expect("checked above").git_ref
+        ));
+    }
+    Some(commit_report(label, reference, old.as_deref(), target))
+}
+
+fn commit_report(label: &str, reference: &str, old: Option<&str>, new: &str) -> String {
+    format!(
+        "{label}@{reference} ({} -> {})",
+        old.map(short_sha).unwrap_or("none"),
+        short_sha(new)
+    )
+}
+
+fn short_sha(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
 }
 
 pub fn cmd_approve(layout: &Layout, server: &str, approved: bool) -> Result<()> {
