@@ -224,7 +224,8 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
     });
     let label = default_label(&url);
     if manifest.dependencies.contains_key(&label) {
-        bail!("dependency '{label}' already exists");
+        println!("dependency '{label}' already exists; skipping");
+        return Ok(());
     }
     let cache = GitCache::new()?;
     let git_ref = match reference {

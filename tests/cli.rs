@@ -762,6 +762,14 @@ fn global_add_auto_disables_mcp_for_skill_only_repo() {
     assert!(manifest.contains("mcp = false"));
     assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
     assert!(fixture.xdg_state.join("agentpm/agentpm.lock").is_file());
+
+    let output = fixture.run_global(&["global", "add", &url, "--skills", "alpha"]);
+    assert!(
+        output.status.success(),
+        "repeated global add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already exists; skipping"));
 }
 
 #[test]

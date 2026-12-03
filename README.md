@@ -47,6 +47,9 @@ agentpm update --yes
 agentpm approve example-server
 ```
 
+`add` is idempotent: if the dependency label already exists, it prints a skip
+message and exits successfully without reinstalling.
+
 Global (user-level) skills use the same commands under `global`:
 
 ```sh
