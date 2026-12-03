@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::manifest::LOCK_FILE;
-
 pub const LOCK_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -47,13 +45,12 @@ pub struct LockedMcp {
 }
 
 impl Lock {
-    pub fn load(root: &Path) -> Result<Option<Self>> {
-        let path = root.join(LOCK_FILE);
+    pub fn load(path: &Path) -> Result<Option<Self>> {
         if !path.is_file() {
             return Ok(None);
         }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut lock: Lock =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         if lock.version != LOCK_VERSION {
@@ -83,11 +80,11 @@ impl Lock {
         }
     }
 
-    pub fn save(&self, root: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<()> {
         let mut sorted = self.clone();
         sorted.normalise();
         let text = toml::to_string_pretty(&sorted).context("serialising lockfile")?;
-        crate::util::atomic_write(&root.join(LOCK_FILE), text.as_bytes())
+        crate::util::atomic_write(path, text.as_bytes())
     }
 
     pub fn dependency(&self, label: &str) -> Option<&LockedDependency> {

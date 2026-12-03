@@ -77,7 +77,10 @@ pub fn cache_dir() -> Result<PathBuf> {
         return Ok(PathBuf::from(dir));
     }
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(dir).join("agentpm"));
+        let dir = PathBuf::from(dir);
+        if dir.is_absolute() {
+            return Ok(dir.join("agentpm"));
+        }
     }
     if let Some(home) = std::env::var_os("HOME") {
         return Ok(PathBuf::from(home).join(".cache").join("agentpm"));

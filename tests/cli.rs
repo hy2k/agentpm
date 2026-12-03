@@ -5,6 +5,9 @@ struct Fixture {
     _root: tempfile::TempDir,
     project: PathBuf,
     cache: PathBuf,
+    home: PathBuf,
+    xdg_config: PathBuf,
+    xdg_state: PathBuf,
 }
 
 impl Fixture {
@@ -12,12 +15,19 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         let cache = root.path().join("cache");
+        let home = root.path().join("home");
+        let xdg_config = root.path().join("xdg-config");
+        let xdg_state = root.path().join("xdg-state");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         Self {
             _root: root,
             project,
             cache,
+            home,
+            xdg_config,
+            xdg_state,
         }
     }
 
@@ -26,6 +36,20 @@ impl Fixture {
             .args(args)
             .current_dir(&self.project)
             .env("AGENTPM_CACHE_DIR", &self.cache)
+            .output()
+            .expect("running agentpm")
+    }
+
+    /// Run with a throwaway HOME and XDG base directories so `agentpm global`
+    /// never touches the developer's own store.
+    fn run_global(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_agentpm"))
+            .args(args)
+            .current_dir(&self.project)
+            .env("AGENTPM_CACHE_DIR", &self.cache)
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", &self.xdg_config)
+            .env("XDG_STATE_HOME", &self.xdg_state)
             .output()
             .expect("running agentpm")
     }
@@ -306,6 +330,246 @@ fn refuses_unrecorded_directory_without_force() {
         "force install failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn global_mode_uses_xdg_paths_and_store() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let manifest_path = fixture.xdg_config.join("agentpm/agentpm.toml");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_path, manifest(&repo.display().to_string(), false)).unwrap();
+
+    let output = fixture.run_global(&["global", "install"]);
+    assert!(
+        output.status.success(),
+        "global install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
+    let lock_path = fixture.xdg_state.join("agentpm/agentpm.lock");
+    assert!(lock_path.is_file());
+    let lock = agentpm::lockfile::Lock::load(&lock_path)
+        .unwrap()
+        .expect("global lock missing");
+    assert!(lock.mcp.is_empty(), "global install wrote MCP entries");
+    assert!(!fixture.home.join(".mcp.json").exists());
+    assert!(!fixture.project.join("agentpm.toml").exists());
+    assert!(!fixture.project.join("agentpm.lock").exists());
+    assert!(!fixture.project.join(".agents").exists());
+
+    let output = fixture.run_global(&["global", "check"]);
+    assert!(
+        output.status.success(),
+        "global check failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = fixture.run_global(&["global", "list", "--json"]);
+    assert!(output.status.success());
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(listed.contains("\"scope\": \"global\""));
+    assert!(listed.contains("\"base\""));
+    assert!(listed.contains(&fixture.home.display().to_string()));
+    assert!(listed.contains("alpha"));
+}
+
+#[test]
+fn global_init_creates_dirs_without_manifest_and_is_idempotent() {
+    let fixture = Fixture::new();
+
+    let output = fixture.run_global(&["global", "init"]);
+    assert!(
+        output.status.success(),
+        "global init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.xdg_config.join("agentpm").is_dir());
+    assert!(fixture.xdg_state.join("agentpm").is_dir());
+    assert!(fixture.home.join(".agents/skills").is_dir());
+    assert!(!fixture.xdg_config.join("agentpm/agentpm.toml").exists());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("created"));
+
+    let output = fixture.run_global(&["global", "init"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("exists"));
+}
+
+#[test]
+fn global_init_uses_default_target_for_invalid_manifest() {
+    let fixture = Fixture::new();
+    let manifest_path = fixture.xdg_config.join("agentpm/agentpm.toml");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_path, "not = [valid").unwrap();
+
+    let output = fixture.run_global(&["global", "init"]);
+    assert!(
+        output.status.success(),
+        "global init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("using default target"));
+    assert!(fixture.home.join(".agents/skills").is_dir());
+    assert_eq!(
+        std::fs::read_to_string(&manifest_path).unwrap(),
+        "not = [valid"
+    );
+}
+
+#[test]
+fn global_non_default_target_warns_on_install_and_check() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let manifest_path = fixture.xdg_config.join("agentpm/agentpm.toml");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &manifest_path,
+        format!(
+            "version = 1\ntarget = \"custom-skills\"\n\n[dependencies.source]\ngit = \"{}\"\nref = \"v1.0.0\"\nmcp = false\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let output = fixture.run_global(&["global", "install"]);
+    assert!(
+        output.status.success(),
+        "global install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("differs from the default"));
+    assert!(fixture.home.join("custom-skills/alpha/SKILL.md").is_file());
+
+    let output = fixture.run_global(&["global", "check"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("differs from the default"));
+}
+
+#[test]
+fn global_add_creates_manifest_and_requires_no_mcp() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+
+    let output = fixture.run_global(&["global", "add", &url]);
+    assert!(
+        !output.status.success(),
+        "global add without --no-mcp passed"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--no-mcp"));
+    assert!(!fixture.xdg_config.join("agentpm/agentpm.toml").exists());
+
+    let output = fixture.run_global(&["global", "add", &url, "--skills", "alpha", "--no-mcp"]);
+    assert!(
+        output.status.success(),
+        "global add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.xdg_config.join("agentpm/agentpm.toml").is_file());
+    assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
+    assert!(fixture.xdg_state.join("agentpm/agentpm.lock").is_file());
+}
+
+#[test]
+fn global_rejects_dir() {
+    let fixture = Fixture::new();
+
+    for args in [
+        vec!["--dir", ".", "global", "list"],
+        vec!["global", "list", "--dir", "."],
+    ] {
+        let output = fixture.run_global(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "--dir was accepted by global: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("project commands only"));
+    }
+}
+
+#[test]
+fn project_dir_flag_works_before_and_after_subcommand() {
+    let fixture = Fixture::new();
+    let other = fixture._root.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("agentpm.toml"),
+        "version = 1\ntarget = \"other-skills\"\n",
+    )
+    .unwrap();
+    let other = other.display().to_string();
+
+    for args in [
+        vec!["--dir", other.as_str(), "list"],
+        vec!["list", "--dir", other.as_str()],
+    ] {
+        let output = fixture.run(&args);
+        assert!(
+            output.status.success(),
+            "--dir run failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("target: other-skills"));
+    }
+}
+
+#[test]
+fn exit_codes_signal_check_failure_and_usage_errors() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest(&repo.display().to_string(), false),
+    );
+    assert!(fixture.run(&["install"]).status.success());
+
+    std::fs::write(
+        fixture.project.join(".agents/skills/alpha/SKILL.md"),
+        "tampered\n",
+    )
+    .unwrap();
+    let output = fixture.run(&["check"]);
+    assert_eq!(output.status.code(), Some(1), "tamper did not exit 1");
+
+    let output = fixture.run(&["--unknown-flag"]);
+    assert_eq!(output.status.code(), Some(2), "usage error did not exit 2");
+}
+
+#[test]
+fn global_install_rejects_mcp_manifest_entry() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let manifest_path = fixture.xdg_config.join("agentpm/agentpm.toml");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_path, manifest(&repo.display().to_string(), true)).unwrap();
+
+    let output = fixture.run_global(&["global", "install"]);
+    assert!(
+        !output.status.success(),
+        "mcp manifest passed global install"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no MCP target"));
+    assert!(!fixture.home.join(".agents/skills/alpha").exists());
+
+    // A manifest that passes install but flips to mcp = true must fail check.
+    std::fs::write(&manifest_path, manifest(&repo.display().to_string(), false)).unwrap();
+    let output = fixture.run_global(&["global", "install"]);
+    assert!(
+        output.status.success(),
+        "global install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::write(&manifest_path, manifest(&repo.display().to_string(), true)).unwrap();
+    let output = fixture.run_global(&["global", "check"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "global check accepted mcp = true"
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("mcp = false"));
 }
 
 #[test]

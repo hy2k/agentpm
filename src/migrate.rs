@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::install::{install, InstallOptions};
+use crate::layout::Layout;
 use crate::manifest::{Dependency, Manifest, MANIFEST_FILE};
 
 pub struct MigrateOptions {
@@ -12,6 +13,7 @@ pub struct MigrateOptions {
 }
 
 pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
+    let layout = Layout::project(root);
     let apm_manifest_path = root.join("apm.yml");
     let apm_lock_path = root.join("apm.lock.yaml");
     if !apm_manifest_path.is_file() {
@@ -148,11 +150,11 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
         return Ok(());
     }
 
-    manifest.save(root)?;
+    manifest.save(layout.manifest())?;
     println!("wrote {MANIFEST_FILE}");
 
     install(
-        root,
+        &layout,
         &InstallOptions {
             adopt: true,
             ..InstallOptions::default()
@@ -160,7 +162,7 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
     )?;
 
     if let Some(apm_lock) = &lock {
-        cleanup_stale_managed(root, apm_lock, &manifest)?;
+        cleanup_stale_managed(&layout, apm_lock, &manifest)?;
     }
 
     if !options.keep_apm {
@@ -171,8 +173,9 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
 
 /// Remove directories the APM lock managed that the new lock does not, but only
 /// when every file still matches the APM-recorded hash.
-fn cleanup_stale_managed(root: &Path, apm_lock: &Value, manifest: &Manifest) -> Result<()> {
-    let Some(new_lock) = crate::lockfile::Lock::load(root)? else {
+fn cleanup_stale_managed(layout: &Layout, apm_lock: &Value, manifest: &Manifest) -> Result<()> {
+    let root = layout.base();
+    let Some(new_lock) = crate::lockfile::Lock::load(layout.lock())? else {
         return Ok(());
     };
     let target = root.join(&manifest.target);

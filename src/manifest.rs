@@ -7,6 +7,7 @@ use toml_edit::{value, DocumentMut, Item, Table};
 pub const MANIFEST_FILE: &str = "agentpm.toml";
 pub const LOCK_FILE: &str = "agentpm.lock";
 pub const MANIFEST_VERSION: u32 = 1;
+pub const DEFAULT_TARGET: &str = ".agents/skills";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Manifest {
@@ -42,7 +43,7 @@ pub struct Dependency {
 }
 
 fn default_target() -> String {
-    ".agents/skills".to_string()
+    DEFAULT_TARGET.to_string()
 }
 
 fn default_true() -> bool {
@@ -50,18 +51,17 @@ fn default_true() -> bool {
 }
 
 impl Manifest {
-    pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join(MANIFEST_FILE);
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let manifest: Manifest =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         manifest.validate()?;
         Ok(manifest)
     }
 
-    pub fn exists(root: &Path) -> bool {
-        root.join(MANIFEST_FILE).is_file()
+    pub fn exists(path: &Path) -> bool {
+        path.is_file()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -103,16 +103,15 @@ impl Manifest {
         Ok(())
     }
 
-    pub fn save(&self, root: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self).context("serialising manifest")?;
-        crate::util::atomic_write(&root.join(MANIFEST_FILE), text.as_bytes())
+        crate::util::atomic_write(path, text.as_bytes())
     }
 
     /// Add or replace a dependency while preserving comments and ordering of
     /// the rest of the document.
-    pub fn edit_upsert(root: &Path, label: &str, dep: &Dependency) -> Result<()> {
-        let path = root.join(MANIFEST_FILE);
-        let mut doc: DocumentMut = std::fs::read_to_string(&path)
+    pub fn edit_upsert(path: &Path, label: &str, dep: &Dependency) -> Result<()> {
+        let mut doc: DocumentMut = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?
             .parse()
             .with_context(|| format!("parsing {}", path.display()))?;
@@ -143,12 +142,11 @@ impl Manifest {
             table["mcp"] = value(false);
         }
         deps[label] = Item::Table(table);
-        crate::util::atomic_write(&path, doc.to_string().as_bytes())
+        crate::util::atomic_write(path, doc.to_string().as_bytes())
     }
 
-    pub fn edit_remove(root: &Path, label: &str) -> Result<bool> {
-        let path = root.join(MANIFEST_FILE);
-        let mut doc: DocumentMut = std::fs::read_to_string(&path)
+    pub fn edit_remove(path: &Path, label: &str) -> Result<bool> {
+        let mut doc: DocumentMut = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?
             .parse()
             .with_context(|| format!("parsing {}", path.display()))?;
@@ -157,14 +155,13 @@ impl Manifest {
         };
         let removed = deps.remove(label).is_some();
         if removed {
-            crate::util::atomic_write(&path, doc.to_string().as_bytes())?;
+            crate::util::atomic_write(path, doc.to_string().as_bytes())?;
         }
         Ok(removed)
     }
 
-    pub fn edit_set_ref(root: &Path, label: &str, new_ref: &str) -> Result<()> {
-        let path = root.join(MANIFEST_FILE);
-        let mut doc: DocumentMut = std::fs::read_to_string(&path)
+    pub fn edit_set_ref(path: &Path, label: &str, new_ref: &str) -> Result<()> {
+        let mut doc: DocumentMut = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?
             .parse()
             .with_context(|| format!("parsing {}", path.display()))?;
@@ -177,7 +174,7 @@ impl Manifest {
             .and_then(|i| i.as_table_mut())
             .with_context(|| format!("dependency '{label}' not found"))?;
         dep["ref"] = value(new_ref);
-        crate::util::atomic_write(&path, doc.to_string().as_bytes())
+        crate::util::atomic_write(path, doc.to_string().as_bytes())
     }
 }
 

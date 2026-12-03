@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::git::{canonical_repo_url, GitCache};
 use crate::hash::tree_hash;
+use crate::layout::Layout;
 use crate::lockfile::{DeployedFile, Lock, LockedDependency};
 use crate::manifest::{Dependency, Manifest};
 use crate::mcp;
@@ -26,14 +27,27 @@ pub struct InstallReport {
     pub warnings: Vec<String>,
 }
 
-pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
-    let manifest = Manifest::load(root)?;
-    let old_lock = Lock::load(root)?;
+pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallReport> {
+    let manifest = Manifest::load(layout.manifest())?;
+    let old_lock = Lock::load(layout.lock())?;
     if options.frozen && old_lock.is_none() {
-        bail!("--frozen requires {}", crate::manifest::LOCK_FILE);
+        bail!("--frozen requires {}", layout.lock().display());
+    }
+    if layout.is_global() {
+        if let Some((label, _)) = manifest.dependencies.iter().find(|(_, dep)| dep.mcp) {
+            bail!(
+                "global mode has no MCP target: dependency '{label}' sets mcp = true; set mcp = false in the manifest or remove the dependency"
+            );
+        }
+    }
+    let mut warnings = Vec::new();
+    if let Some(warning) = layout.target_warning(&manifest.target) {
+        warnings.push(warning);
+    }
+    if !options.dry_run && !options.frozen {
+        layout.ensure_global_dirs(&manifest.target)?;
     }
     let cache = GitCache::new()?;
-    let mut warnings = Vec::new();
 
     let mut resolved: Vec<(String, Dependency, String)> = Vec::new();
     for (label, dep) in &manifest.dependencies {
@@ -88,12 +102,14 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
 
     if options.frozen {
         verify_frozen(
-            root,
             &manifest,
             old_lock.as_ref().expect("checked above"),
             &selected,
         )?;
         let skills = selected.iter().map(|(_, _, _, s)| s.len()).sum();
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
         return Ok(InstallReport {
             dependencies: selected.len(),
             skills,
@@ -111,7 +127,7 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
     }
 
     let deploy = skills::deploy(
-        root,
+        layout.base(),
         target,
         &manifest.local,
         &all_skills,
@@ -128,13 +144,21 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
             mcp_deps.push((label.clone(), dep.clone(), checkout));
         }
     }
-    let mcp_sync = mcp::sync(
-        root,
-        &mcp_deps,
-        old_lock.as_ref(),
-        options.force,
-        options.dry_run,
-    )?;
+    let mcp_sync = if layout.is_global() {
+        mcp::McpSync {
+            file: String::new(),
+            locked: BTreeMap::new(),
+            warnings: Vec::new(),
+        }
+    } else {
+        mcp::sync(
+            layout.base(),
+            &mcp_deps,
+            old_lock.as_ref(),
+            options.force,
+            options.dry_run,
+        )?
+    };
     warnings.extend(mcp_sync.warnings);
 
     let mut new_lock = Lock::empty();
@@ -184,9 +208,9 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
     if !options.dry_run {
         let keep: BTreeSet<String> = new_lock.deployed_paths().into_iter().collect();
         if let Some(old) = &old_lock {
-            warnings.extend(skills::prune(root, target, old, &keep, false)?);
+            warnings.extend(skills::prune(layout.base(), target, old, &keep, false)?);
         }
-        new_lock.save(root)?;
+        new_lock.save(layout.lock())?;
     } else {
         println!(
             "would install {} dependencies, {} skills, {} MCP servers",
@@ -209,12 +233,10 @@ pub fn install(root: &Path, options: &InstallOptions) -> Result<InstallReport> {
 }
 
 fn verify_frozen(
-    root: &Path,
     manifest: &Manifest,
     lock: &Lock,
     selected: &[(String, Dependency, String, Vec<SkillSource>)],
 ) -> Result<()> {
-    let _ = root;
     for (label, _, commit, skills) in selected {
         let locked = lock
             .dependency(label)

@@ -3,6 +3,7 @@ pub mod commands;
 pub mod git;
 pub mod hash;
 pub mod install;
+pub mod layout;
 pub mod lockfile;
 pub mod manifest;
 pub mod mcp;

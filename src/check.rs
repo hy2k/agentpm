@@ -2,9 +2,9 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use crate::hash::file_sha256;
+use crate::layout::Layout;
 use crate::lockfile::Lock;
 use crate::manifest::Manifest;
 use crate::mcp;
@@ -17,16 +17,28 @@ pub struct CheckReport {
     pub warnings: Vec<String>,
 }
 
-pub fn check(root: &Path, verbose: bool) -> Result<CheckReport> {
-    let manifest = Manifest::load(root)?;
-    let lock = Lock::load(root)?.with_context(|| {
+pub fn check(layout: &Layout, verbose: bool) -> Result<CheckReport> {
+    let manifest = Manifest::load(layout.manifest())?;
+    let lock = Lock::load(layout.lock())?.with_context(|| {
         format!(
             "{} is missing; run `agentpm install`",
-            crate::manifest::LOCK_FILE
+            layout.lock().display()
         )
     })?;
     let mut report = CheckReport::default();
-    let target = root.join(&manifest.target);
+    if let Some(warning) = layout.target_warning(&manifest.target) {
+        report.warnings.push(warning);
+    }
+    if layout.is_global() {
+        for (label, dep) in &manifest.dependencies {
+            if dep.mcp {
+                report.errors.push(format!(
+                    "'{label}': global mode has no MCP target; set mcp = false"
+                ));
+            }
+        }
+    }
+    let target = layout.base().join(&manifest.target);
     let mut recorded: BTreeSet<String> = BTreeSet::new();
     let mut known_skills: BTreeSet<String> = manifest.local.iter().cloned().collect();
 
@@ -59,7 +71,7 @@ pub fn check(root: &Path, verbose: bool) -> Result<CheckReport> {
         known_skills.extend(locked.skills.iter().cloned());
         for file in &locked.deployed {
             recorded.insert(file.path.clone());
-            let path = root.join(&file.path);
+            let path = layout.base().join(&file.path);
             if !path.is_file() {
                 report
                     .errors
@@ -134,7 +146,7 @@ pub fn check(root: &Path, verbose: bool) -> Result<CheckReport> {
                 if !entry.file_type().is_file() {
                     continue;
                 }
-                let rel = crate::util::relative_path(root, entry.path())?;
+                let rel = crate::util::relative_path(layout.base(), entry.path())?;
                 if !recorded.contains(&rel) {
                     report
                         .errors
@@ -219,7 +231,7 @@ pub fn check(root: &Path, verbose: bool) -> Result<CheckReport> {
 
     // MCP ownership.
     for (name, entry) in &lock.mcp {
-        let path = root.join(&entry.file);
+        let path = layout.base().join(&entry.file);
         let document = mcp::load_document(&path)?;
         let server = document
             .get("mcpServers")

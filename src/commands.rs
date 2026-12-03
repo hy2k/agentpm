@@ -1,22 +1,22 @@
 use anyhow::{bail, Context, Result};
-use std::path::Path;
 
 use crate::check::{check, CheckReport};
 use crate::git::{canonical_repo_url, is_full_sha, GitCache};
 use crate::install::{install, InstallOptions};
+use crate::layout::Layout;
 use crate::lockfile::Lock;
-use crate::manifest::{Dependency, Manifest};
+use crate::manifest::{Dependency, Manifest, DEFAULT_TARGET};
 use crate::mcp;
 
 pub fn cmd_install(
-    root: &Path,
+    layout: &Layout,
     dry_run: bool,
     frozen: bool,
     offline: bool,
     force: bool,
 ) -> Result<()> {
     let report = install(
-        root,
+        layout,
         &InstallOptions {
             dry_run,
             frozen,
@@ -34,8 +34,8 @@ pub fn cmd_install(
     Ok(())
 }
 
-pub fn cmd_check(root: &Path, verbose: bool, json: bool) -> Result<CheckReport> {
-    let report = check(root, verbose)?;
+pub fn cmd_check(layout: &Layout, verbose: bool, json: bool) -> Result<CheckReport> {
+    let report = check(layout, verbose)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -52,11 +52,15 @@ pub fn cmd_check(root: &Path, verbose: bool, json: bool) -> Result<CheckReport> 
     Ok(report)
 }
 
-pub fn cmd_list(root: &Path, json: bool) -> Result<()> {
-    let manifest = Manifest::load(root)?;
-    let lock = Lock::load(root)?;
+pub fn cmd_list(layout: &Layout, json: bool) -> Result<()> {
+    let manifest = Manifest::load(layout.manifest())?;
+    let lock = Lock::load(layout.lock())?;
     if json {
         let value = serde_json::json!({
+            "scope": if layout.is_global() { "global" } else { "project" },
+            "manifest": layout.manifest(),
+            "lock": layout.lock(),
+            "base": layout.base(),
             "target": manifest.target,
             "local": manifest.local,
             "dependencies": manifest.dependencies.iter().map(|(label, dep)| {
@@ -76,6 +80,12 @@ pub fn cmd_list(root: &Path, json: bool) -> Result<()> {
         return Ok(());
     }
     println!("target: {}", manifest.target);
+    if layout.is_global() {
+        println!("scope: global");
+        println!("manifest: {}", layout.manifest().display());
+        println!("lock: {}", layout.lock().display());
+        println!("base: {}", layout.base().display());
+    }
     if !manifest.local.is_empty() {
         println!("local: {}", manifest.local.join(", "));
     }
@@ -115,9 +125,9 @@ pub fn cmd_list(root: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_why(root: &Path, target: &str) -> Result<()> {
-    let manifest = Manifest::load(root)?;
-    let lock = Lock::load(root)?;
+pub fn cmd_why(layout: &Layout, target: &str) -> Result<()> {
+    let manifest = Manifest::load(layout.manifest())?;
+    let lock = Lock::load(layout.lock())?;
     if let Some(lock) = &lock {
         if let Some(entry) = lock.mcp.get(target) {
             println!(
@@ -159,7 +169,31 @@ pub struct AddOptions {
     pub no_mcp: bool,
 }
 
-pub fn cmd_add(root: &Path, url: &str, options: AddOptions) -> Result<()> {
+pub fn cmd_init(layout: &Layout) -> Result<()> {
+    if !layout.is_global() {
+        bail!("`init` is only available in global mode");
+    }
+    let target = match Manifest::load(layout.manifest()) {
+        Ok(manifest) => manifest.target,
+        Err(error) if Manifest::exists(layout.manifest()) => {
+            eprintln!("warning: {error:#}; using default target");
+            DEFAULT_TARGET.to_string()
+        }
+        Err(_) => DEFAULT_TARGET.to_string(),
+    };
+    for dir in layout.global_dirs(&target) {
+        let existed = dir.is_dir();
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        println!(
+            "{} {}",
+            if existed { "exists" } else { "created" },
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
     let AddOptions {
         reference,
         path,
@@ -168,16 +202,29 @@ pub fn cmd_add(root: &Path, url: &str, options: AddOptions) -> Result<()> {
         exclude,
         no_mcp,
     } = options;
-    if !Manifest::exists(root) {
+    if layout.is_global() && !no_mcp {
+        bail!("global mode has no MCP target; pass --no-mcp");
+    }
+    let existing = if Manifest::exists(layout.manifest()) {
+        Some(Manifest::load(layout.manifest())?)
+    } else {
+        None
+    };
+    let target = existing
+        .as_ref()
+        .map(|manifest| manifest.target.clone())
+        .unwrap_or_else(|| DEFAULT_TARGET.to_string());
+    layout.ensure_global_dirs(&target)?;
+    if existing.is_none() {
         Manifest {
             version: 1,
-            target: ".agents/skills".to_string(),
+            target: DEFAULT_TARGET.to_string(),
             local: Vec::new(),
             dependencies: Default::default(),
         }
-        .save(root)?;
+        .save(layout.manifest())?;
     }
-    let mut manifest = Manifest::load(root)?;
+    let mut manifest = Manifest::load(layout.manifest())?;
     let label = default_label(url);
     if manifest.dependencies.contains_key(&label) {
         bail!("dependency '{label}' already exists");
@@ -198,10 +245,10 @@ pub fn cmd_add(root: &Path, url: &str, options: AddOptions) -> Result<()> {
     };
     manifest.dependencies.insert(label.clone(), dep.clone());
     manifest.validate()?;
-    Manifest::edit_upsert(root, &label, &dep)?;
+    Manifest::edit_upsert(layout.manifest(), &label, &dep)?;
     println!("added '{label}'");
     install(
-        root,
+        layout,
         &InstallOptions {
             adopt: false,
             ..InstallOptions::default()
@@ -210,17 +257,17 @@ pub fn cmd_add(root: &Path, url: &str, options: AddOptions) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_remove(root: &Path, label: &str) -> Result<()> {
-    if !Manifest::edit_remove(root, label)? {
+pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
+    if !Manifest::edit_remove(layout.manifest(), label)? {
         bail!("dependency '{label}' not found");
     }
     println!("removed '{label}'");
-    install(root, &InstallOptions::default())?;
+    install(layout, &InstallOptions::default())?;
     Ok(())
 }
 
-pub fn cmd_update(root: &Path, label: Option<&str>, yes: bool) -> Result<()> {
-    let manifest = Manifest::load(root)?;
+pub fn cmd_update(layout: &Layout, label: Option<&str>, yes: bool) -> Result<()> {
+    let manifest = Manifest::load(layout.manifest())?;
     let cache = GitCache::new()?;
     let labels: Vec<String> = match label {
         Some(label) => {
@@ -257,14 +304,14 @@ pub fn cmd_update(root: &Path, label: Option<&str>, yes: bool) -> Result<()> {
         return Ok(());
     }
     for (label, _, new) in &changes {
-        Manifest::edit_set_ref(root, label, new)?;
+        Manifest::edit_set_ref(layout.manifest(), label, new)?;
     }
-    install(root, &InstallOptions::default())?;
+    install(layout, &InstallOptions::default())?;
     Ok(())
 }
 
-pub fn cmd_outdated(root: &Path) -> Result<()> {
-    let manifest = Manifest::load(root)?;
+pub fn cmd_outdated(layout: &Layout) -> Result<()> {
+    let manifest = Manifest::load(layout.manifest())?;
     let cache = GitCache::new()?;
     let mut any = false;
     for (label, dep) in &manifest.dependencies {
@@ -285,10 +332,11 @@ pub fn cmd_outdated(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_approve(root: &Path, server: &str, approved: bool) -> Result<()> {
-    let mut lock = Lock::load(root)?.context("no lockfile; run `agentpm install` first")?;
-    mcp::set_approval(root, &mut lock, server, approved)?;
-    lock.save(root)?;
+pub fn cmd_approve(layout: &Layout, server: &str, approved: bool) -> Result<()> {
+    let mut lock =
+        Lock::load(layout.lock())?.context("no lockfile; run `agentpm install` first")?;
+    mcp::set_approval(layout.base(), &mut lock, server, approved)?;
+    lock.save(layout.lock())?;
     println!(
         "{} MCP server '{server}'",
         if approved { "approved" } else { "revoked" }

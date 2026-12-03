@@ -46,6 +46,17 @@ agentpm update --yes
 agentpm approve example-server
 ```
 
+Global (user-level) skills use the same commands under `global`:
+
+```sh
+agentpm global init          # host-only, before a sandbox can grant the paths
+agentpm global add https://github.com/owner/skills --ref <sha> --no-mcp
+agentpm global install
+agentpm global check
+agentpm global list
+agentpm global update --yes
+```
+
 `agentpm migrate` imports an existing APM project (`apm.yml`, `apm.lock.yaml`,
 `.apm/`), writes `agentpm.toml`, installs, and removes the APM files unless
 `--keep-apm` is passed.
@@ -88,6 +99,35 @@ mcp    = true   # default; false skips the package's MCP servers
   are checked-in source: edit them directly, and the tool neither rewrites nor
   prunes them.
 
+## Global mode
+
+`agentpm global <command>` manages user-level skills instead of a project:
+
+- manifest: `$XDG_CONFIG_HOME/agentpm/agentpm.toml` (fallback `~/.config/...`)
+- lock: `$XDG_STATE_HOME/agentpm/agentpm.lock` (fallback `~/.local/state/...`)
+- base: `$HOME`; the manifest's relative `target` resolves below it, so the
+  default `.agents/skills` deploys to `$HOME/.agents/skills`
+- MCP is rejected: no cross-harness global MCP file exists, so a dependency with
+  `mcp = true` fails `global install`, and `global add` requires `--no-mcp`.
+- `global init` is an optional, idempotent host bootstrap. It creates the
+  manifest directory, the lock directory, and the resolved target, printing
+  each path as created or existing. It writes no manifest. A sandbox cannot
+  create a grant target it was never granted, so run it outside the sandbox
+  once whenever the directories are missing.
+- Write commands (`add`, `install`) create missing global directories when the
+  process is allowed to; read commands (`list`, `check`, `why`, `outdated`) do
+  not.
+- A non-default global `target` is allowed. `add`/`install` and `check` warn
+  that harnesses reading `$HOME/.agents/skills` will not discover it.
+
+`list --json` always includes `scope` (`project` or `global`), `manifest` and
+`lock` paths, and `base`, the directory deployed paths are relative to. Text
+`list` prints those fields only in global mode.
+
+Global commands are `init`, `install`, `check`, `list`, `add`, `remove`,
+`update`, `outdated` and `why`; project-only commands (`migrate`, `approve`,
+`revoke`) stay out of the global namespace.
+
 ## Lockfile
 
 `agentpm.lock` records, per dependency: the resolved commit, a hash of the
@@ -105,6 +145,7 @@ CRLF normalised to LF so the lock is stable across platforms.
 | `add` / `remove` | Edit the manifest and install |
 | `update` / `outdated` | Move tag pins to the newest tag; report without writing |
 | `why` | Which dependency owns a path or server |
+| `global <command>` | Same operations against the XDG config/state files and `$HOME/.agents/skills`; no MCP |
 | `migrate` | Import an APM project |
 | `approve` / `revoke` | Enable or disable a recorded MCP server |
 
@@ -113,12 +154,14 @@ Exit codes: `0` success, `1` check failures, `2` usage or I/O error.
 ## Design notes
 
 - Git work is delegated to the `git` CLI; repositories and commit checkouts are
-  cached under `$AGENTPM_CACHE_DIR` (default `~/.cache/agentpm`), so reinstalls
-  work offline.
+  cached under `$AGENTPM_CACHE_DIR` (default `$XDG_CACHE_HOME/agentpm`, fallback
+  `~/.cache/agentpm`), so reinstalls work offline.
 - No renames. A skill's frontmatter `name` is authoritative for agent routing;
   rewriting it would break upstream orchestration skills that name their peers.
 - MCP definitions come from a package's own `.mcp.json`. The project file is
   `.mcp.json` when present, otherwise `mcp.json`; a new file is `.mcp.json`.
+  Global mode never writes MCP servers because no cross-harness global MCP file
+  exists.
 - Linux is the supported platform for now.
 
 ## Development
