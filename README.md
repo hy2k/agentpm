@@ -31,7 +31,7 @@ Releases are produced by `cargo-dist`; install a release binary with mise:
 
 ```toml
 [tools]
-"github:hy2k/agentpm" = "0.3.0"
+"github:hy2k/agentpm" = "0.3.1"
 ```
 
 ## Usage
