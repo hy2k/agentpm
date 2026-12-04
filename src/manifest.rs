@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use toml_edit::{value, DocumentMut, Item, Table};
 
+use crate::git::expand_repo_url;
+
 pub const MANIFEST_FILE: &str = "agentpm.toml";
 pub const LOCK_FILE: &str = "agentpm.lock";
 pub const MANIFEST_VERSION: u32 = 1;
@@ -54,8 +56,11 @@ impl Manifest {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let manifest: Manifest =
+        let mut manifest: Manifest =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        for dependency in manifest.dependencies.values_mut() {
+            dependency.git = expand_repo_url(&dependency.git);
+        }
         manifest.validate()?;
         Ok(manifest)
     }
@@ -257,6 +262,23 @@ ref = "v1"
         manifest.validate().unwrap();
         assert_eq!(manifest.target, ".agents/skills");
         assert!(manifest.dependencies["one"].mcp);
+    }
+
+    #[test]
+    fn load_expands_github_shorthand() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MANIFEST_FILE);
+        std::fs::write(
+            &path,
+            "version = 1\n\n[dependencies.one]\ngit = \"owner/repo\"\nref = \"v1\"\n",
+        )
+        .unwrap();
+
+        let manifest = Manifest::load(&path).unwrap();
+        assert_eq!(
+            manifest.dependencies["one"].git,
+            "https://github.com/owner/repo.git"
+        );
     }
 
     #[test]
