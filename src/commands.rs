@@ -284,7 +284,7 @@ pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_update(layout: &Layout, label: Option<&str>, yes: bool) -> Result<()> {
+pub fn cmd_update(layout: &Layout, label: Option<&str>) -> Result<()> {
     let manifest = Manifest::load(layout.manifest())?;
     let old_lock = Lock::load(layout.lock())?;
     let cache = GitCache::new()?;
@@ -344,10 +344,6 @@ pub fn cmd_update(layout: &Layout, label: Option<&str>, yes: bool) -> Result<()>
     }
     for report in &reports {
         println!("{report}");
-    }
-    if !yes {
-        println!("re-run with --yes to apply");
-        return Ok(());
     }
     for (label, new_ref) in &edits {
         Manifest::edit_set_ref(layout.manifest(), label, new_ref)?;

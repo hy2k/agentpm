@@ -287,7 +287,7 @@ fn update_reconciles_lock_ref_drift() {
         &manifest_ref(&repo.display().to_string(), "stable", false),
     );
 
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(
         output.status.success(),
         "update failed: {}",
@@ -316,7 +316,7 @@ fn unknown_non_sha_ref_is_manual() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("everything is up to date"));
 
     let manifest_before = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(output.status.success());
     assert_eq!(
         std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
@@ -346,7 +346,7 @@ fn release_tag_force_move_refreshes_lock() {
         &before[..7],
         &after[..7]
     )));
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(output.status.success());
     let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
     assert!(manifest.contains("ref = \"v1.0.0\""));
@@ -390,14 +390,6 @@ fn update_tracks_branch_tip() {
     );
 
     let output = fixture.run(&["update"]);
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("re-run with --yes"));
-    assert_eq!(
-        std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),
-        manifest_before
-    );
-
-    let output = fixture.run(&["update", "--yes"]);
     assert!(
         output.status.success(),
         "update failed: {}",
@@ -433,7 +425,7 @@ fn update_tracks_moving_tag() {
     let output = fixture.run(&["outdated"]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains(&expected));
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(
         output.status.success(),
         "update failed: {}",
@@ -465,7 +457,7 @@ fn update_moves_release_tag_ref() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("source@v1.0.0 -> v1.0.1"));
 
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(
         output.status.success(),
         "update failed: {}",
@@ -497,7 +489,7 @@ fn manual_sha_pins_are_skipped() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("everything is up to date"));
 
     let manifest_before = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
-    let output = fixture.run(&["update", "--yes"]);
+    let output = fixture.run(&["update"]);
     assert!(output.status.success());
     assert_eq!(
         std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap(),

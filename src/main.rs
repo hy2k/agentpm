@@ -85,8 +85,6 @@ struct RemoveArgs {
 #[derive(Args)]
 struct UpdateArgs {
     label: Option<String>,
-    #[arg(long)]
-    yes: bool,
 }
 
 #[derive(Args)]
@@ -182,7 +180,7 @@ fn run() -> Result<()> {
         Command::List(args) => commands::cmd_list(&project, args.json),
         Command::Add(args) => add(&project, args),
         Command::Remove(args) => commands::cmd_remove(&project, &args.label),
-        Command::Update(args) => commands::cmd_update(&project, args.label.as_deref(), args.yes),
+        Command::Update(args) => commands::cmd_update(&project, args.label.as_deref()),
         Command::Outdated => commands::cmd_outdated(&project),
         Command::Why(args) => commands::cmd_why(&project, &args.target),
         Command::Migrate(args) => migrate(
@@ -215,9 +213,7 @@ fn run_global(layout: &Layout, command: GlobalCommand) -> Result<()> {
         GlobalCommand::List(args) => commands::cmd_list(layout, args.json),
         GlobalCommand::Add(args) => add(layout, args),
         GlobalCommand::Remove(args) => commands::cmd_remove(layout, &args.label),
-        GlobalCommand::Update(args) => {
-            commands::cmd_update(layout, args.label.as_deref(), args.yes)
-        }
+        GlobalCommand::Update(args) => commands::cmd_update(layout, args.label.as_deref()),
         GlobalCommand::Outdated => commands::cmd_outdated(layout),
         GlobalCommand::Why(args) => commands::cmd_why(layout, &args.target),
     }

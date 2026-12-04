@@ -43,7 +43,7 @@ agentpm install
 agentpm check
 agentpm list
 agentpm why .agents/skills/example/SKILL.md
-agentpm update --yes
+agentpm update
 agentpm approve example-server
 ```
 
@@ -58,7 +58,7 @@ agentpm global add owner/skills --ref <sha>   # add --no-mcp if the package decl
 agentpm global install
 agentpm global check
 agentpm global list
-agentpm global update --yes
+agentpm global update
 ```
 
 `agentpm migrate` imports an existing APM project (`apm.yml`, `apm.lock.yaml`,
