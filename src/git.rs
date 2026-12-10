@@ -319,16 +319,87 @@ pub fn canonical_repo_url(url: &str) -> String {
     if let Some(rest) = value.strip_suffix(".git") {
         value = rest.to_string();
     }
-    let value = value.trim_end_matches('/').to_string();
+    let value = normalize_dot_segments(value.trim_end_matches('/'));
     if let Some(rest) = value.strip_prefix("github.com/") {
         return rest.to_string();
     }
     value
 }
 
+/// Resolve `.` and `..` segments lexically so equivalent local paths map
+/// to one canonical string.
+fn normalize_dot_segments(value: &str) -> String {
+    let absolute = value.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in value.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), Some(last) if *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push(part);
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+/// Stable manifest label for a repository URL: the canonical
+/// `owner/repo` (or `host/owner/repo`) slug, lowercased, with runs of
+/// non-alphanumerics collapsed to `-`. Owner-qualified labels keep two
+/// repositories with the same name from colliding in one manifest.
+pub fn dependency_label(url: &str) -> String {
+    let canonical = canonical_repo_url(url);
+    let mut label: String = canonical
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while label.contains("--") {
+        label = label.replace("--", "-");
+    }
+    let label = label.trim_matches('-').to_string();
+    if label.is_empty() {
+        "dependency".to_string()
+    } else {
+        label
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_owner_qualified() {
+        assert_eq!(dependency_label("hy2k/skills"), "hy2k-skills");
+        assert_eq!(
+            dependency_label("https://github.com/hy2k/skills.git"),
+            "hy2k-skills"
+        );
+        assert_eq!(
+            dependency_label("git@github.com:Jane-Street/agent_skills.git"),
+            "jane-street-agent_skills"
+        );
+        assert_ne!(
+            dependency_label("https://github.com/a/skills"),
+            dependency_label("https://github.com/b/skills")
+        );
+        assert_eq!(dependency_label(""), "dependency");
+    }
 
     #[test]
     fn canonicalises_common_urls() {
@@ -343,6 +414,10 @@ mod tests {
         assert_eq!(
             canonical_repo_url("https://gitlab.com/a/b"),
             "gitlab.com/a/b"
+        );
+        assert_eq!(
+            canonical_repo_url("/srv/packs/./one/../two/repo"),
+            "/srv/packs/two/repo"
         );
     }
 

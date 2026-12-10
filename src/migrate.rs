@@ -3,6 +3,7 @@ use serde_yaml::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::git::dependency_label;
 use crate::install::{install, InstallOptions};
 use crate::layout::Layout;
 use crate::manifest::{Dependency, Manifest, MANIFEST_FILE};
@@ -64,10 +65,10 @@ pub fn migrate(root: &Path, options: &MigrateOptions) -> Result<()> {
                         .map(|s| s.to_string())
                         .collect::<Vec<_>>()
                 });
-            let mut label = label_for(git);
+            let mut label = dependency_label(git);
             let mut suffix = 2;
             while dependencies.contains_key(&label) {
-                label = format!("{}-{suffix}", label_for(git));
+                label = format!("{}-{suffix}", dependency_label(git));
                 suffix += 1;
             }
             dependencies.insert(
@@ -367,27 +368,4 @@ fn same_tree(a: &Path, b: &Path) -> bool {
         }
     }
     true
-}
-
-fn label_for(url: &str) -> String {
-    let canonical = crate::git::canonical_repo_url(url);
-    let mut label: String = canonical
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    while label.contains("--") {
-        label = label.replace("--", "-");
-    }
-    let label = label.trim_matches('-').to_string();
-    if label.is_empty() {
-        "dependency".to_string()
-    } else {
-        label
-    }
 }

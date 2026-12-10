@@ -48,7 +48,10 @@ agentpm approve example-server
 ```
 
 `add` is idempotent: if the dependency label already exists, it prints a skip
-message and exits successfully without reinstalling.
+message and exits successfully without reinstalling. The label comes from the
+canonical repository path, lowercased with separators collapsed:
+`hy2k/skills` becomes `hy2k-skills`, so two owners' `skills` repositories do not
+collide. `migrate` derives labels the same way.
 
 Global (user-level) skills use the same commands under `global`:
 

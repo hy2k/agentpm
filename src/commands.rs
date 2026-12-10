@@ -2,7 +2,8 @@ use anyhow::{bail, Context, Result};
 
 use crate::check::{check, CheckReport};
 use crate::git::{
-    canonical_repo_url, expand_repo_url, is_full_sha, is_release_tag, GitCache, RefKind,
+    canonical_repo_url, dependency_label, expand_repo_url, is_full_sha, is_release_tag, GitCache,
+    RefKind,
 };
 use crate::install::{install, InstallOptions};
 use crate::layout::Layout;
@@ -222,9 +223,14 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         local: Vec::new(),
         dependencies: Default::default(),
     });
-    let label = default_label(&url);
-    if manifest.dependencies.contains_key(&label) {
-        println!("dependency '{label}' already exists; skipping");
+    let label = dependency_label(&url);
+    let canonical = canonical_repo_url(&url);
+    let already = manifest.dependencies.iter().find(|(existing, dep)| {
+        existing.as_str() == label.as_str()
+            || (canonical_repo_url(&dep.git) == canonical && dep.path == path)
+    });
+    if let Some((existing, _)) = already {
+        println!("dependency '{existing}' already exists; skipping");
         return Ok(());
     }
     let cache = GitCache::new()?;
@@ -436,27 +442,4 @@ pub fn cmd_approve(layout: &Layout, server: &str, approved: bool) -> Result<()> 
         if approved { "approved" } else { "revoked" }
     );
     Ok(())
-}
-
-fn default_label(url: &str) -> String {
-    let name = canonical_repo_url(url);
-    let last = name.rsplit('/').next().unwrap_or("dependency");
-    let mut label: String = last
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    while label.ends_with('-') {
-        label.pop();
-    }
-    if label.is_empty() {
-        "dependency".to_string()
-    } else {
-        label
-    }
 }
