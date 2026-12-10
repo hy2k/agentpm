@@ -214,6 +214,32 @@ pub fn select_skills(
     Ok(skills)
 }
 
+/// Files that `deploy` would copy for one skill, as `(relative path, sha256)`
+/// with `/` separators. Exposed so `--frozen` can re-derive the expected
+/// deployment from the pinned source without writing anything.
+pub fn source_files(skill: &SkillSource) -> Result<Vec<(String, String)>> {
+    let filter = FileFilter::new(skill.include.as_deref(), &skill.exclude)
+        .with_context(|| format!("building filters for skill '{}'", skill.name))?;
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(&skill.dir).sort_by_file_name() {
+        let entry = entry?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(&skill.dir)
+            .with_context(|| format!("relativising {}", entry.path().display()))?;
+        if !filter.allows(relative) {
+            continue;
+        }
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        files.push((relative, file_sha256(entry.path())?));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
 fn child_skills(base: &Path) -> Result<Vec<SkillSource>> {
     let mut available = Vec::new();
     for entry in std::fs::read_dir(base).with_context(|| format!("reading {}", base.display()))? {

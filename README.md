@@ -40,6 +40,7 @@ Releases are produced by `cargo-dist`; install a release binary with mise:
 agentpm add https://github.com/owner/skills --ref v1.2.0
 agentpm add owner/skills --ref v1.2.0   # github.com shorthand
 agentpm install
+agentpm install --frozen   # verify against the lock; write nothing
 agentpm check
 agentpm list
 agentpm why .agents/skills/example/SKILL.md

@@ -213,6 +213,68 @@ fn install_check_tamper_and_prune() {
 }
 
 #[test]
+fn frozen_install_reproduces_lock_and_fails_on_manifest_drift() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest(&repo.display().to_string(), false),
+    );
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(
+        output.status.success(),
+        "--frozen failed on a clean lock: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Filters that change the deployed file set are drift, too.
+    let base = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    fixture.write("agentpm.toml", &format!("{base}include = [\"SKILL.md\"]\n"));
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(
+        !output.status.success(),
+        "--frozen ignored changed include filters"
+    );
+    fixture.write("agentpm.toml", &base);
+
+    let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    fixture.write(
+        "agentpm.toml",
+        &manifest.replace("dependencies.source", "dependencies.upstream"),
+    );
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(
+        !output.status.success(),
+        "--frozen ignored a relabelled manifest"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--frozen"));
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "sync install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = fixture.run(&["check"]);
+    assert!(output.status.success());
+
+    // A lockfile entry with no manifest entry is drift too.
+    fixture.write("agentpm.toml", "version = 1\n");
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(
+        !output.status.success(),
+        "--frozen ignored a lock-only dependency"
+    );
+}
+
+#[test]
 fn tag_wins_over_same_named_branch() {
     let fixture = Fixture::new();
     let repo = source_repo(fixture._root.path());
@@ -586,6 +648,21 @@ fn mcp_requires_approval_and_local_wins() {
     );
     let output = fixture.run(&["check"]);
     assert!(output.status.success());
+
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(
+        output.status.success(),
+        "--frozen failed on an approved MCP lock: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
+    fixture.write(
+        "agentpm.toml",
+        &manifest.replace("mcp = true", "mcp = false"),
+    );
+    let output = fixture.run(&["install", "--frozen"]);
+    assert!(!output.status.success(), "--frozen ignored mcp = false");
+    fixture.write("agentpm.toml", &manifest);
 
     // A hand-written definition is kept, not replaced.
     std::fs::write(

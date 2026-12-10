@@ -56,10 +56,9 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
                 .as_ref()
                 .and_then(|l| l.dependency(label))
                 .with_context(|| format!("--frozen: '{label}' is missing from the lockfile"))?;
-            if locked.git_ref != dep.git_ref
-                || locked.path != dep.path
-                || locked.skills != normalise_subset(dep.skills.as_deref())
-            {
+            let subset_drift =
+                dep.skills.is_some() && locked.skills != normalise_subset(dep.skills.as_deref());
+            if locked.git_ref != dep.git_ref || locked.path != dep.path || subset_drift {
                 bail!(
                     "--frozen: manifest entry '{label}' differs from the lockfile; run `agentpm install` without --frozen"
                 );
@@ -105,6 +104,8 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
             &manifest,
             old_lock.as_ref().expect("checked above"),
             &selected,
+            &cache,
+            options.offline,
         )?;
         let skills = selected.iter().map(|(_, _, _, s)| s.len()).sum();
         for warning in &warnings {
@@ -236,8 +237,10 @@ fn verify_frozen(
     manifest: &Manifest,
     lock: &Lock,
     selected: &[(String, Dependency, String, Vec<SkillSource>)],
+    cache: &GitCache,
+    offline: bool,
 ) -> Result<()> {
-    for (label, _, commit, skills) in selected {
+    for (label, dep, commit, skills) in selected {
         let locked = lock
             .dependency(label)
             .with_context(|| format!("--frozen: '{label}' missing from lockfile"))?;
@@ -246,21 +249,11 @@ fn verify_frozen(
         }
         let mut expected: BTreeMap<String, String> = BTreeMap::new();
         for skill in skills {
-            for entry in walkdir::WalkDir::new(&skill.dir).sort_by_file_name() {
-                let entry = entry?;
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let rel = entry
-                    .path()
-                    .strip_prefix(&skill.dir)
-                    .with_context(|| format!("relativising {}", entry.path().display()))?;
-                let rel = rel.to_string_lossy().replace('\\', "/");
-                if rel.split('/').any(|part| part == ".git") {
-                    continue;
-                }
-                let path = format!("{}/{}/{}", manifest.target, skill.name, rel);
-                expected.insert(path, crate::hash::file_sha256(entry.path())?);
+            for (relative, sha256) in skills::source_files(skill)? {
+                expected.insert(
+                    format!("{}/{}/{}", manifest.target, skill.name, relative),
+                    sha256,
+                );
             }
         }
         let actual: BTreeMap<String, String> = locked
@@ -269,7 +262,38 @@ fn verify_frozen(
             .map(|file| (file.path.clone(), file.sha256.clone()))
             .collect();
         if expected != actual {
-            bail!("--frozen: '{label}' no longer matches the lockfile; run `agentpm install`");
+            bail!(
+                "--frozen: '{label}' deployment differs from the lockfile; run `agentpm install`"
+            );
+        }
+
+        let checkout = cache.checkout(&dep.git, commit, offline)?;
+        let declared: BTreeMap<String, String> = if dep.mcp {
+            mcp::package_servers(&checkout, dep.path.as_deref())?
+                .into_iter()
+                .map(|(name, server)| (name, mcp::definition_hash(&server)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let locked_servers: BTreeMap<String, String> = lock
+            .mcp
+            .iter()
+            .filter(|(_, entry)| &entry.dependency == label)
+            .map(|(name, entry)| (name.clone(), entry.hash.clone()))
+            .collect();
+        if declared != locked_servers {
+            bail!(
+                "--frozen: MCP servers for '{label}' differ from the lockfile; run `agentpm install`"
+            );
+        }
+    }
+    for dep in &lock.dependencies {
+        if !manifest.dependencies.contains_key(&dep.label) {
+            bail!(
+                "--frozen: '{}' is in the lockfile but not the manifest; run `agentpm install`",
+                dep.label
+            );
         }
     }
     Ok(())

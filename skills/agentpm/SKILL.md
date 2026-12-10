@@ -16,6 +16,7 @@ Use the `agentpm` CLI. Never hand-edit a deployed file that `agentpm.lock` recor
 ## Update
 
 - `agentpm update [label]` — resolves branch, moving-tag, and release-tag refs, edits `agentpm.toml`, reinstalls, and rewrites `agentpm.lock`.
+- `agentpm install --frozen` — verifies that the lockfile matches the pinned source, the manifest filters and subset, and the MCP servers; writes nothing and fails on drift.
 - `agentpm check` — verifies the deployed tree against the lock: drift, orphans, dangling `skill://` references, frontmatter, and MCP approval.
 - A full-SHA pin never moves; `update` skips it.
 
