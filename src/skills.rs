@@ -353,7 +353,12 @@ pub fn deploy(
 
 /// True when every file under the managed skill directory matches the lock and
 /// the directory has no extra files.
-fn recorded_matches(root: &Path, target: &Path, lock: &Lock, name: &str) -> Result<bool> {
+pub(crate) fn recorded_matches(
+    root: &Path,
+    target: &Path,
+    lock: &Lock,
+    name: &str,
+) -> Result<bool> {
     let prefix = format!("{}/{}/", target.to_string_lossy(), name);
     let recorded: Vec<&DeployedFile> = lock
         .dependencies

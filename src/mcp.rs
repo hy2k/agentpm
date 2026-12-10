@@ -104,6 +104,26 @@ pub(crate) fn package_servers(
     Ok(found)
 }
 
+/// Declared package servers keyed by name, with the owning dependency label.
+/// Duplicate names across dependencies are an error.
+pub(crate) fn collect_incoming(
+    dependencies: &[(String, Dependency, PathBuf)],
+) -> Result<BTreeMap<String, (String, Value)>> {
+    let mut incoming: BTreeMap<String, (String, Value)> = BTreeMap::new();
+    for (label, dep, checkout) in dependencies {
+        if !dep.mcp {
+            continue;
+        }
+        for (name, server) in package_servers(checkout, dep.path.as_deref())? {
+            if let Some((other, _)) = incoming.get(&name) {
+                bail!("MCP server '{name}' is declared by both '{other}' and '{label}'");
+            }
+            incoming.insert(name, (label.clone(), server));
+        }
+    }
+    Ok(incoming)
+}
+
 pub fn sync(
     root: &Path,
     dependencies: &[(String, Dependency, PathBuf)],
@@ -121,18 +141,7 @@ pub fn sync(
 
     // Collect package servers first so collisions between dependencies surface
     // before any mutation.
-    let mut incoming: BTreeMap<String, (String, Value)> = BTreeMap::new();
-    for (label, dep, checkout) in dependencies {
-        if !dep.mcp {
-            continue;
-        }
-        for (name, server) in package_servers(checkout, dep.path.as_deref())? {
-            if let Some((other, _)) = incoming.get(&name) {
-                bail!("MCP server '{name}' is declared by both '{other}' and '{label}'");
-            }
-            incoming.insert(name, (label.clone(), server));
-        }
-    }
+    let incoming = collect_incoming(dependencies)?;
 
     {
         let servers = servers_mut(&mut document)?;

@@ -52,8 +52,16 @@ agentpm approve example-server
 filters prints a skip message and exits successfully without reinstalling.
 Re-adding the same repository and path with a different ref or filters updates
 that entry; omitting `--ref` keeps the recorded ref. Adding another path from
-the same repository gets a suffixed label (`owner-repo-2`). The label comes from
-the canonical repository path, lowercased with separators collapsed:
+the same repository gets a suffixed label (`owner-repo-2`). A skill name that
+another dependency or a local directory already provides, an MCP server name
+declared twice, an unrecorded destination directory, or any dependency ref that
+does not resolve aborts the add before the manifest is written. `--force`
+replaces an unrecorded destination directory. If the install still fails, `add`
+restores the previous manifest, lockfile, MCP file, and skill directories.
+An interrupted add leaves a `.agentpm-backup-<pid>` directory; the next `add`
+or `install` warns about it. `--dry-run` plans and validates without writing
+anything. The label comes
+from the canonical repository path, lowercased with separators collapsed:
 `hy2k/skills` becomes `hy2k-skills`, so two owners' `skills` repositories do not
 collide. `migrate` derives labels the same way.
 

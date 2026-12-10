@@ -27,12 +27,59 @@ pub struct InstallReport {
     pub warnings: Vec<String>,
 }
 
+/// Resolved work for one install: the pinned commits, the selected skills,
+/// their checkouts, and the dependencies that declare MCP servers. Building a
+/// plan performs every read and validation `install` needs before it writes.
+pub(crate) struct Plan {
+    pub resolved: Vec<(String, Dependency, String)>,
+    pub selected: Vec<(String, Dependency, String, Vec<SkillSource>)>,
+    pub checkouts: BTreeMap<String, std::path::PathBuf>,
+    pub mcp_deps: Vec<(String, Dependency, std::path::PathBuf)>,
+}
+
 pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallReport> {
     let manifest = Manifest::load(layout.manifest())?;
     let old_lock = Lock::load(layout.lock())?;
     if options.frozen && old_lock.is_none() {
         bail!("--frozen requires {}", layout.lock().display());
     }
+    let cache = GitCache::new()?;
+    let planned = plan(layout, &manifest, old_lock.as_ref(), &cache, options)?;
+    if options.frozen {
+        verify_frozen(
+            &manifest,
+            old_lock.as_ref().expect("checked above"),
+            &planned,
+        )?;
+        let mut warnings = Vec::new();
+        if let Some(warning) = layout.target_warning(&manifest.target) {
+            warnings.push(warning);
+        }
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
+        return Ok(InstallReport {
+            dependencies: planned.selected.len(),
+            skills: planned.selected.iter().map(|(_, _, _, s)| s.len()).sum(),
+            deployed: old_lock
+                .as_ref()
+                .map(|l| l.deployed_paths().len())
+                .unwrap_or(0),
+            warnings,
+        });
+    }
+    apply(layout, &manifest, old_lock.as_ref(), &planned, options)
+}
+
+/// Resolve every dependency, select its skills, reject name and MCP
+/// collisions, and keep the checkouts. No project file is written.
+pub(crate) fn plan(
+    layout: &Layout,
+    manifest: &Manifest,
+    old_lock: Option<&Lock>,
+    cache: &GitCache,
+    options: &InstallOptions,
+) -> Result<Plan> {
     if layout.is_global() {
         if let Some((label, _)) = manifest.dependencies.iter().find(|(_, dep)| dep.mcp) {
             bail!(
@@ -40,21 +87,17 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
             );
         }
     }
-    let mut warnings = Vec::new();
-    if let Some(warning) = layout.target_warning(&manifest.target) {
-        warnings.push(warning);
-    }
-    if !options.dry_run && !options.frozen {
-        layout.ensure_global_dirs(&manifest.target)?;
-    }
-    let cache = GitCache::new()?;
-
-    let mut resolved: Vec<(String, Dependency, String)> = Vec::new();
+    let mut planned = Plan {
+        resolved: Vec::new(),
+        selected: Vec::new(),
+        checkouts: BTreeMap::new(),
+        mcp_deps: Vec::new(),
+    };
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
     for (label, dep) in &manifest.dependencies {
         let commit = if options.frozen {
             let locked = old_lock
-                .as_ref()
-                .and_then(|l| l.dependency(label))
+                .and_then(|lock| lock.dependency(label))
                 .with_context(|| format!("--frozen: '{label}' is missing from the lockfile"))?;
             let subset_drift =
                 dep.skills.is_some() && locked.skills != normalise_subset(dep.skills.as_deref());
@@ -67,14 +110,7 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
         } else {
             cache.resolve(&dep.git, &dep.git_ref, options.offline)?
         };
-        resolved.push((label.clone(), dep.clone(), commit));
-    }
-
-    // Select skills before deploying anything, so collisions fail early.
-    let mut selected: Vec<(String, Dependency, String, Vec<SkillSource>)> = Vec::new();
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
-    for (label, dep, commit) in &resolved {
-        let checkout = cache.checkout(&dep.git, commit, options.offline)?;
+        let checkout = cache.checkout(&dep.git, &commit, options.offline)?;
         let skills = skills::select_skills(
             label,
             &dep.git,
@@ -94,57 +130,87 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
                 );
             }
         }
-        selected.push((label.clone(), dep.clone(), commit.clone(), skills));
+        if dep.mcp {
+            planned
+                .mcp_deps
+                .push((label.clone(), dep.clone(), checkout.clone()));
+        }
+        planned.checkouts.insert(label.clone(), checkout);
+        planned
+            .resolved
+            .push((label.clone(), dep.clone(), commit.clone()));
+        planned
+            .selected
+            .push((label.clone(), dep.clone(), commit, skills));
     }
+    if !layout.is_global() {
+        mcp::collect_incoming(&planned.mcp_deps)?;
+    }
+    Ok(planned)
+}
 
+/// Reject deploy collisions before any manifest write: a local directory or an
+/// existing destination that the lockfile does not record cannot be replaced
+/// without `--force`.
+pub(crate) fn validate_destinations(
+    layout: &Layout,
+    manifest: &Manifest,
+    selected: &[(String, Dependency, String, Vec<SkillSource>)],
+    old_lock: Option<&Lock>,
+    force: bool,
+) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    let target = Path::new(&manifest.target);
+    for (_, _, _, skills) in selected {
+        for skill in skills {
+            if manifest.local.iter().any(|local| local == &skill.name) {
+                bail!(
+                    "skill '{}' collides with a local directory; rename it upstream or drop it from the manifest",
+                    skill.name
+                );
+            }
+            let destination = layout.base().join(target).join(&skill.name);
+            if destination.exists() {
+                let recorded = old_lock
+                    .map(|lock| skills::recorded_matches(layout.base(), target, lock, &skill.name))
+                    .transpose()?
+                    .unwrap_or(false);
+                if !recorded {
+                    bail!(
+                        "{} already exists and is not recorded in the lockfile; remove it or pass --force",
+                        destination.display()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deploy a plan, sync MCP servers, prune, and write the lockfile.
+pub(crate) fn apply(
+    layout: &Layout,
+    manifest: &Manifest,
+    old_lock: Option<&Lock>,
+    planned: &Plan,
+    options: &InstallOptions,
+) -> Result<InstallReport> {
+    let mut warnings = Vec::new();
+    if let Some(warning) = layout.target_warning(&manifest.target) {
+        warnings.push(warning);
+    }
+    if !options.dry_run {
+        layout.ensure_global_dirs(&manifest.target)?;
+    }
     let target = Path::new(&manifest.target);
 
-    if options.frozen {
-        verify_frozen(
-            &manifest,
-            old_lock.as_ref().expect("checked above"),
-            &selected,
-            &cache,
-            options.offline,
-        )?;
-        let skills = selected.iter().map(|(_, _, _, s)| s.len()).sum();
-        for warning in &warnings {
-            eprintln!("warning: {warning}");
-        }
-        return Ok(InstallReport {
-            dependencies: selected.len(),
-            skills,
-            deployed: old_lock
-                .as_ref()
-                .map(|l| l.deployed_paths().len())
-                .unwrap_or(0),
-            warnings,
-        });
-    }
-
     let mut all_skills = Vec::new();
-    for (_, _, _, skills) in &selected {
+    for (_, _, _, skills) in &planned.selected {
         all_skills.extend(skills.iter().cloned());
     }
 
-    let deploy = skills::deploy(
-        layout.base(),
-        target,
-        &manifest.local,
-        &all_skills,
-        old_lock.as_ref(),
-        options.force || options.adopt,
-        options.dry_run,
-    )?;
-    warnings.extend(deploy.warnings);
-
-    let mut mcp_deps: Vec<(String, Dependency, std::path::PathBuf)> = Vec::new();
-    for (label, dep, commit) in &resolved {
-        if dep.mcp {
-            let checkout = cache.checkout(&dep.git, commit, options.offline)?;
-            mcp_deps.push((label.clone(), dep.clone(), checkout));
-        }
-    }
     let mcp_sync = if layout.is_global() {
         mcp::McpSync {
             file: String::new(),
@@ -154,18 +220,33 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
     } else {
         mcp::sync(
             layout.base(),
-            &mcp_deps,
-            old_lock.as_ref(),
+            &planned.mcp_deps,
+            old_lock,
             options.force,
             options.dry_run,
         )?
     };
     warnings.extend(mcp_sync.warnings);
 
+    let deploy = skills::deploy(
+        layout.base(),
+        target,
+        &manifest.local,
+        &all_skills,
+        old_lock,
+        options.force || options.adopt,
+        options.dry_run,
+    )?;
+    warnings.extend(deploy.warnings);
+
     let mut new_lock = Lock::empty();
-    for (label, dep, commit) in &resolved {
-        let checkout = cache.checkout(&dep.git, commit, options.offline)?;
-        let skills = selected
+    for (label, dep, commit) in &planned.resolved {
+        let checkout = planned
+            .checkouts
+            .get(label)
+            .with_context(|| format!("no checkout recorded for '{label}'"))?;
+        let skills = planned
+            .selected
             .iter()
             .find(|(l, _, _, _)| l == label)
             .map(|(_, _, _, s)| s.clone())
@@ -175,11 +256,11 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
             for entry in walkdir::WalkDir::new(&skill.dir).sort_by_file_name() {
                 let entry = entry?;
                 if entry.file_type().is_file() {
-                    source_files.push(crate::util::relative_path(&checkout, entry.path())?);
+                    source_files.push(crate::util::relative_path(checkout, entry.path())?);
                 }
             }
         }
-        let tree_hash = tree_hash(&checkout, &source_files)?;
+        let tree_hash = tree_hash(checkout, &source_files)?;
         let deployed: Vec<DeployedFile> = deploy
             .deployed
             .iter()
@@ -208,7 +289,7 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
 
     if !options.dry_run {
         let keep: BTreeSet<String> = new_lock.deployed_paths().into_iter().collect();
-        if let Some(old) = &old_lock {
+        if let Some(old) = old_lock {
             warnings.extend(skills::prune(layout.base(), target, old, &keep, false)?);
         }
         new_lock.save(layout.lock())?;
@@ -233,14 +314,8 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
     })
 }
 
-fn verify_frozen(
-    manifest: &Manifest,
-    lock: &Lock,
-    selected: &[(String, Dependency, String, Vec<SkillSource>)],
-    cache: &GitCache,
-    offline: bool,
-) -> Result<()> {
-    for (label, dep, commit, skills) in selected {
+fn verify_frozen(manifest: &Manifest, lock: &Lock, planned: &Plan) -> Result<()> {
+    for (label, dep, commit, skills) in &planned.selected {
         let locked = lock
             .dependency(label)
             .with_context(|| format!("--frozen: '{label}' missing from lockfile"))?;
@@ -267,9 +342,12 @@ fn verify_frozen(
             );
         }
 
-        let checkout = cache.checkout(&dep.git, commit, offline)?;
+        let checkout = planned
+            .checkouts
+            .get(label)
+            .with_context(|| format!("--frozen: no checkout recorded for '{label}'"))?;
         let declared: BTreeMap<String, String> = if dep.mcp {
-            mcp::package_servers(&checkout, dep.path.as_deref())?
+            mcp::package_servers(checkout, dep.path.as_deref())?
                 .into_iter()
                 .map(|(name, server)| (name, mcp::definition_hash(&server)))
                 .collect()

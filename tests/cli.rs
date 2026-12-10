@@ -360,8 +360,207 @@ fn add_skips_identical_pins_and_updates_changed_ones() {
         manifest.dependencies.keys()
     );
 
+    // A colliding skill name fails before the manifest is touched.
+    std::fs::create_dir_all(repo.join("omega")).unwrap();
+    std::fs::write(
+        repo.join("omega/SKILL.md"),
+        "---\nname: alpha\ndescription: Name clash\n---\n\nBody.\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "clashing skill"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let before = std::fs::read_to_string(&manifest_path).unwrap();
+    let output = fixture.run(&["add", &url, "--ref", &head, "--path", "omega", "--no-mcp"]);
+    assert!(
+        !output.status.success(),
+        "colliding skill was added: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("provided by both"));
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), before);
+
     let output = fixture.run(&["check"]);
     assert!(output.status.success());
+}
+
+#[test]
+fn add_refuses_unrecorded_destination_before_writing() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    fixture.write(".agents/skills/alpha/SKILL.md", "local\n");
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(
+        !output.status.success(),
+        "add accepted an unrecorded destination"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not recorded"));
+    assert!(!fixture.project.join("agentpm.toml").exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join(".agents/skills/alpha/SKILL.md")).unwrap(),
+        "local\n"
+    );
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp", "--force"]);
+    assert!(
+        output.status.success(),
+        "--force add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.project.join("agentpm.toml").is_file());
+    assert_ne!(
+        std::fs::read_to_string(fixture.project.join(".agents/skills/alpha/SKILL.md")).unwrap(),
+        "local\n"
+    );
+}
+
+#[test]
+fn install_warns_about_interrupted_add_backup() {
+    let fixture = Fixture::new();
+    fixture.write("agentpm.toml", "version = 1\n");
+    std::fs::create_dir_all(fixture.project.join(".agentpm-backup-999")).unwrap();
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("interrupted add"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn add_dry_run_writes_nothing() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp", "--dry-run"]);
+    assert!(
+        output.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("would add '"));
+    assert!(!fixture.project.join("agentpm.toml").exists());
+    assert!(!fixture.project.join("agentpm.lock").exists());
+    assert!(!fixture.project.join(".agents/skills/alpha").exists());
+}
+
+#[test]
+fn add_removes_new_skills_when_lock_write_fails() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    // A directory where the lockfile belongs makes the final write fail after
+    // deploy has already created the skill directory.
+    std::fs::create_dir_all(fixture.project.join("agentpm.lock")).unwrap();
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(
+        !output.status.success(),
+        "lock write failure was not reported"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("restored"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.project.join("agentpm.toml").exists());
+    assert!(!fixture.project.join(".agents/skills/alpha").exists());
+}
+
+#[test]
+fn add_restores_files_when_apply_fails() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    // A file where the target directory belongs makes deploy fail after the
+    // manifest write.
+    fixture.write(".agents/skills", "blocked\n");
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(!output.status.success(), "apply failure was not reported");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("restored"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.project.join("agentpm.toml").exists());
+    assert!(!fixture.project.join("agentpm.lock").exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.project.join(".agents/skills")).unwrap(),
+        "blocked\n"
+    );
+}
+
+#[test]
+fn add_rejects_mcp_collisions_before_writing() {
+    let fixture = Fixture::new();
+    let first = source_repo(fixture._root.path());
+
+    let second = fixture._root.path().join("second");
+    std::fs::create_dir_all(second.join("beta")).unwrap();
+    git(&second, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        second.join("beta/SKILL.md"),
+        "---\nname: beta\ndescription: Beta skill\n---\n\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        second.join(".mcp.json"),
+        "{\n  \"mcpServers\": {\n    \"demo\": {\n      \"command\": \"other-demo\"\n    }\n  }\n}\n",
+    )
+    .unwrap();
+    git(&second, &["add", "."]);
+    git(&second, &["commit", "-q", "-m", "second"]);
+
+    let output = fixture.run(&["add", &first.display().to_string(), "--ref", "v1.0.0"]);
+    assert!(
+        output.status.success(),
+        "first add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest_path = fixture.project.join("agentpm.toml");
+    let before = std::fs::read_to_string(&manifest_path).unwrap();
+    let head = git(&second, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let output = fixture.run(&["add", &second.display().to_string(), "--ref", &head]);
+    assert!(!output.status.success(), "MCP collision was accepted");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("declared by both"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), before);
+}
+
+#[test]
+fn add_preflights_every_dependency_ref() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    fixture.write(
+        "agentpm.toml",
+        &format!(
+            "version = 1\n\n[dependencies.broken]\ngit = \"{url}\"\nref = \"no-such-ref\"\nmcp = false\n"
+        ),
+    );
+    let manifest_path = fixture.project.join("agentpm.toml");
+    let before = std::fs::read_to_string(&manifest_path).unwrap();
+
+    let output = fixture.run(&[
+        "add", &url, "--path", "alpha", "--ref", "v1.0.0", "--no-mcp",
+    ]);
+    assert!(!output.status.success(), "add ignored the broken ref");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-ref"));
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), before);
 }
 
 #[test]
@@ -900,6 +1099,37 @@ fn global_non_default_target_warns_on_install_and_check() {
     let output = fixture.run_global(&["global", "check"]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("differs from the default"));
+}
+
+#[test]
+fn global_add_refuses_unrecorded_destination_before_writing() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    let skill = fixture.home.join(".agents/skills/alpha/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(&skill, "local\n").unwrap();
+    let manifest = fixture.xdg_config.join("agentpm/agentpm.toml");
+
+    let output = fixture.run_global(&["global", "add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(
+        !output.status.success(),
+        "global add accepted an unrecorded destination"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not recorded"));
+    assert!(!manifest.exists());
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), "local\n");
+
+    let output = fixture.run_global(&[
+        "global", "add", &url, "--ref", "v1.0.0", "--no-mcp", "--force",
+    ]);
+    assert!(
+        output.status.success(),
+        "global --force add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(manifest.exists());
+    assert_ne!(std::fs::read_to_string(&skill).unwrap(), "local\n");
 }
 
 #[test]

@@ -75,6 +75,12 @@ struct AddArgs {
     /// this only when the package declares MCP servers.
     #[arg(long)]
     no_mcp: bool,
+    /// Replace existing unrecorded skill directories and MCP entries.
+    #[arg(long)]
+    force: bool,
+    /// Validate and plan, but write nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Args)]
@@ -238,6 +244,8 @@ fn add(layout: &Layout, args: AddArgs) -> Result<()> {
             include: args.include,
             exclude: args.exclude,
             no_mcp: args.no_mcp,
+            force: args.force,
+            dry_run: args.dry_run,
         },
     )
 }
