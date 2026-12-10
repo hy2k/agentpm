@@ -48,9 +48,12 @@ agentpm update
 agentpm approve example-server
 ```
 
-`add` is idempotent: if the dependency label already exists, it prints a skip
-message and exits successfully without reinstalling. The label comes from the
-canonical repository path, lowercased with separators collapsed:
+`add` is idempotent: re-adding the same repository, path, ref, skill subset, and
+filters prints a skip message and exits successfully without reinstalling.
+Re-adding the same repository and path with a different ref or filters updates
+that entry; omitting `--ref` keeps the recorded ref. Adding another path from
+the same repository gets a suffixed label (`owner-repo-2`). The label comes from
+the canonical repository path, lowercased with separators collapsed:
 `hy2k/skills` becomes `hy2k-skills`, so two owners' `skills` repositories do not
 collide. `migrate` derives labels the same way.
 

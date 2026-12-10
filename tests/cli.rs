@@ -275,6 +275,96 @@ fn frozen_install_reproduces_lock_and_fails_on_manifest_drift() {
 }
 
 #[test]
+fn add_skips_identical_pins_and_updates_changed_ones() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    let manifest_path = fixture.project.join("agentpm.toml");
+
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(
+        output.status.success(),
+        "add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("added '"));
+    let first = std::fs::read_to_string(&manifest_path).unwrap();
+    assert_eq!(first.matches("[dependencies.").count(), 1);
+
+    // The same pin is a no-op.
+    let output = fixture.run(&["add", &url, "--ref", "v1.0.0", "--no-mcp"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already exists; skipping"));
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), first);
+
+    // A different skill subset updates the existing entry instead of skipping.
+    let output = fixture.run(&[
+        "add", &url, "--ref", "v1.0.0", "--skills", "alpha", "--no-mcp",
+    ]);
+    assert!(
+        output.status.success(),
+        "subset add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("updated '"));
+    let updated = std::fs::read_to_string(&manifest_path).unwrap();
+    assert_eq!(updated.matches("[dependencies.").count(), 1);
+    assert!(updated.contains("skills = [\"alpha\"]"), "{updated}");
+    let lock = agentpm::lockfile::Lock::load(&fixture.project.join("agentpm.lock"))
+        .unwrap()
+        .unwrap();
+    assert!(lock.dependencies.iter().any(|dep| dep.skills == ["alpha"]));
+
+    // Omitting --ref keeps the pinned ref; the pin did not change.
+    let output = fixture.run(&["add", &url, "--skills", "alpha", "--no-mcp"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already exists; skipping"));
+    assert!(std::fs::read_to_string(&manifest_path)
+        .unwrap()
+        .contains("ref = \"v1.0.0\""));
+
+    // An explicit new ref updates the entry.
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let output = fixture.run(&["add", &url, "--ref", &head, "--skills", "alpha", "--no-mcp"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("updated '"));
+    assert!(std::fs::read_to_string(&manifest_path)
+        .unwrap()
+        .contains(&format!("ref = \"{head}\"")));
+
+    // A second path from the same repository gets its own suffixed label.
+    std::fs::create_dir_all(repo.join("zeta")).unwrap();
+    std::fs::write(
+        repo.join("zeta/SKILL.md"),
+        "---\nname: zeta\ndescription: Zeta skill\n---\n\nBody.\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "add zeta"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let output = fixture.run(&["add", &url, "--ref", &head, "--path", "zeta", "--no-mcp"]);
+    assert!(
+        output.status.success(),
+        "second path add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("added '"));
+    let manifest = agentpm::manifest::Manifest::load(&manifest_path).expect("reload manifest");
+    assert_eq!(manifest.dependencies.len(), 2);
+    assert!(
+        manifest
+            .dependencies
+            .keys()
+            .any(|label| label.ends_with("-2")),
+        "{:?}",
+        manifest.dependencies.keys()
+    );
+
+    let output = fixture.run(&["check"]);
+    assert!(output.status.success());
+}
+
+#[test]
 fn tag_wins_over_same_named_branch() {
     let fixture = Fixture::new();
     let repo = source_repo(fixture._root.path());

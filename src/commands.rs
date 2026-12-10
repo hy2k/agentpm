@@ -223,20 +223,19 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         local: Vec::new(),
         dependencies: Default::default(),
     });
-    let label = dependency_label(&url);
     let canonical = canonical_repo_url(&url);
-    let already = manifest.dependencies.iter().find(|(existing, dep)| {
-        existing.as_str() == label.as_str()
-            || (canonical_repo_url(&dep.git) == canonical && dep.path == path)
-    });
-    if let Some((existing, _)) = already {
-        println!("dependency '{existing}' already exists; skipping");
-        return Ok(());
-    }
+    let pinned = manifest
+        .dependencies
+        .iter()
+        .find(|(_, existing)| {
+            canonical_repo_url(&existing.git) == canonical && existing.path == path
+        })
+        .map(|(label, existing)| (label.clone(), existing.clone()));
     let cache = GitCache::new()?;
-    let git_ref = match reference {
-        Some(reference) => reference,
-        None => cache.default_branch_commit(&url)?,
+    let git_ref = match (reference, &pinned) {
+        (Some(reference), _) => reference,
+        (None, Some((_, existing))) => existing.git_ref.clone(),
+        (None, None) => cache.default_branch_commit(&url)?,
     };
     let mcp = if layout.is_global() {
         if !no_mcp {
@@ -263,6 +262,23 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         exclude,
         mcp,
     };
+    let (label, update) = match pinned {
+        Some((label, existing)) if same_pin(&existing, &dep) => {
+            println!("dependency '{label}' already exists; skipping");
+            return Ok(());
+        }
+        Some((label, _)) => (label, true),
+        None => {
+            let base = dependency_label(&dep.git);
+            let mut label = base.clone();
+            let mut suffix = 2;
+            while manifest.dependencies.contains_key(&label) {
+                label = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            (label, false)
+        }
+    };
     manifest.dependencies.insert(label.clone(), dep.clone());
     manifest.validate()?;
     if was_missing {
@@ -270,7 +286,7 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
     } else {
         Manifest::edit_upsert(layout.manifest(), &label, &dep)?;
     }
-    println!("added '{label}'");
+    println!("{} '{label}'", if update { "updated" } else { "added" });
     install(
         layout,
         &InstallOptions {
@@ -279,6 +295,23 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// True when two entries pin the same source with the same ref, skill subset,
+/// file filters, and MCP toggle. The caller compares the repository and path.
+fn same_pin(a: &Dependency, b: &Dependency) -> bool {
+    let sorted = |values: &Option<Vec<String>>| {
+        values.as_ref().map(|values| {
+            let mut values = values.clone();
+            values.sort();
+            values
+        })
+    };
+    a.git_ref == b.git_ref
+        && sorted(&a.skills) == sorted(&b.skills)
+        && sorted(&a.include) == sorted(&b.include)
+        && sorted(&a.exclude) == sorted(&b.exclude)
+        && a.mcp == b.mcp
 }
 
 pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
