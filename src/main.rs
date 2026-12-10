@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use agentpm::commands::{self, AddOptions};
 use agentpm::layout::Layout;
 use agentpm::migrate::{migrate, MigrateOptions};
+use agentpm::transaction;
 
 #[derive(Parser)]
 #[command(
@@ -189,13 +190,17 @@ fn run() -> Result<()> {
         Command::Update(args) => commands::cmd_update(&project, args.label.as_deref()),
         Command::Outdated => commands::cmd_outdated(&project),
         Command::Why(args) => commands::cmd_why(&project, &args.target),
-        Command::Migrate(args) => migrate(
-            project.base(),
-            &MigrateOptions {
-                dry_run: args.dry_run,
-                keep_apm: args.keep_apm,
-            },
-        ),
+        Command::Migrate(args) => {
+            let _lock = transaction::lock(&project)?;
+            transaction::recover(&project)?;
+            migrate(
+                project.base(),
+                &MigrateOptions {
+                    dry_run: args.dry_run,
+                    keep_apm: args.keep_apm,
+                },
+            )
+        }
         Command::Approve { server } => commands::cmd_approve(&project, &server, true),
         Command::Revoke { server } => commands::cmd_approve(&project, &server, false),
         Command::Global { command } => {

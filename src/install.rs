@@ -68,7 +68,70 @@ pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallRepor
             warnings,
         });
     }
-    apply(layout, &manifest, old_lock.as_ref(), &planned, options)
+    if options.dry_run {
+        return apply(layout, &manifest, old_lock.as_ref(), &planned, options);
+    }
+    validate_destinations(
+        layout,
+        &manifest,
+        &planned.selected,
+        old_lock.as_ref(),
+        options.force || options.adopt,
+    )?;
+    let moved = managed_hashes(&manifest.target, &planned, old_lock.as_ref())?;
+    let (mcp_file, _) = mcp::resolve_file(layout.base());
+    let files = [layout.lock().to_path_buf(), mcp_file];
+    let transaction = crate::transaction::Transaction::begin(
+        layout,
+        &manifest.target,
+        &moved,
+        &files,
+        layout.manifest(),
+        None,
+    )?;
+    match apply(layout, &manifest, old_lock.as_ref(), &planned, options) {
+        Ok(report) => {
+            transaction.commit()?;
+            Ok(report)
+        }
+        Err(error) => {
+            transaction.rollback()?;
+            Err(error.context("install failed; the previous state was restored"))
+        }
+    }
+}
+
+/// Every managed skill directory that this install may replace, mapped to the
+/// hashes of the content the install would write (planned skills) or the hashes
+/// recorded in the lock (skills being dropped).
+fn managed_hashes(
+    target: &str,
+    planned: &Plan,
+    old_lock: Option<&Lock>,
+) -> Result<Vec<(String, BTreeMap<String, String>)>> {
+    let mut names: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (_, _, _, skills) in &planned.selected {
+        for skill in skills {
+            let hashes: BTreeMap<String, String> =
+                skills::source_files(skill)?.into_iter().collect();
+            names.insert(skill.name.clone(), hashes);
+        }
+    }
+    if let Some(lock) = old_lock {
+        for dep in &lock.dependencies {
+            for name in &dep.skills {
+                names.entry(name.clone()).or_insert_with(|| {
+                    let prefix = format!("{target}/{name}/");
+                    dep.deployed
+                        .iter()
+                        .filter(|file| file.path.starts_with(&prefix))
+                        .map(|file| (file.path[prefix.len()..].to_string(), file.sha256.clone()))
+                        .collect()
+                });
+            }
+        }
+    }
+    Ok(names.into_iter().collect())
 }
 
 /// Resolve every dependency, select its skills, reject name and MCP

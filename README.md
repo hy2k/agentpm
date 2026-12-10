@@ -56,11 +56,16 @@ the same repository gets a suffixed label (`owner-repo-2`). A skill name that
 another dependency or a local directory already provides, an MCP server name
 declared twice, an unrecorded destination directory, or any dependency ref that
 does not resolve aborts the add before the manifest is written. `--force`
-replaces an unrecorded destination directory. If the install still fails, `add`
-restores the previous manifest, lockfile, MCP file, and skill directories.
-An interrupted add leaves a `.agentpm-backup-<pid>` directory; the next `add`
-or `install` warns about it. `--dry-run` plans and validates without writing
-anything. The label comes
+replaces an unrecorded destination directory.
+
+`add` and `install` journal their changes before replacing managed directories.
+A failure restores the previous manifest, lockfile, MCP document, and skill
+directories. If the process dies, the next `add` or `install` restores them from
+the journal; when the manifest changed after the interruption, recovery refuses
+and points at the backup instead. Mutating commands hold
+`.agentpm-operation.lock`; a live lock blocks a second command, a stale one is
+replaced. `check` reports a pending journal instead of recovering it.
+`--dry-run` plans and validates without writing anything. The label comes
 from the canonical repository path, lowercased with separators collapsed:
 `hy2k/skills` becomes `hy2k-skills`, so two owners' `skills` repositories do not
 collide. `migrate` derives labels the same way.

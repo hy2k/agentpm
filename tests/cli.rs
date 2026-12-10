@@ -417,6 +417,83 @@ fn add_refuses_unrecorded_destination_before_writing() {
 }
 
 #[test]
+fn install_refuses_while_another_process_holds_the_lock() {
+    let fixture = Fixture::new();
+    fixture.write("agentpm.toml", "version = 1\n");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        fixture.project.join(".agentpm-operation.lock"),
+        format!("{} {now}\n", std::process::id()),
+    )
+    .unwrap();
+
+    let output = fixture.run(&["install"]);
+    assert!(!output.status.success(), "install ignored a live lock");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("another agentpm operation"));
+}
+
+#[test]
+fn install_replaces_a_stale_lock() {
+    let fixture = Fixture::new();
+    fixture.write("agentpm.toml", "version = 1\n");
+    std::fs::write(fixture.project.join(".agentpm-operation.lock"), "0 0\n").unwrap();
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install did not replace a stale lock: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.project.join(".agentpm-operation.lock").exists());
+}
+
+#[test]
+fn check_reports_a_pending_journal() {
+    let fixture = Fixture::new();
+    fixture.write("agentpm.toml", "version = 1\n");
+    assert!(fixture.run(&["install"]).status.success());
+    fixture.write(".agentpm-journal-999.json", "{}");
+
+    let output = fixture.run(&["check"]);
+    assert!(
+        !output.status.success(),
+        "check passed with a pending journal"
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("interrupted operation pending"), "{text}");
+}
+
+#[test]
+fn install_rolls_back_new_skills_when_lock_write_fails() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest(&repo.display().to_string(), false),
+    );
+    std::fs::create_dir_all(fixture.project.join("agentpm.lock")).unwrap();
+
+    let output = fixture.run(&["install"]);
+    assert!(
+        !output.status.success(),
+        "lock write failure was not reported"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("restored"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.project.join(".agents/skills/alpha").exists());
+}
+
+#[test]
 fn install_warns_about_interrupted_add_backup() {
     let fixture = Fixture::new();
     fixture.write("agentpm.toml", "version = 1\n");

@@ -20,7 +20,8 @@ pub fn cmd_install(
     offline: bool,
     force: bool,
 ) -> Result<()> {
-    warn_stale_backups(layout);
+    let _lock = crate::transaction::lock(layout)?;
+    crate::transaction::recover(layout)?;
     let report = install(
         layout,
         &InstallOptions {
@@ -202,7 +203,8 @@ pub fn cmd_init(layout: &Layout) -> Result<()> {
 }
 
 pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
-    warn_stale_backups(layout);
+    let _lock = crate::transaction::lock(layout)?;
+    crate::transaction::recover(layout)?;
     let AddOptions {
         reference,
         path,
@@ -308,25 +310,26 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         println!("would {} '{label}'", if update { "update" } else { "add" });
         return Ok(());
     }
-    let manifest_bytes = std::fs::read(layout.manifest()).ok();
-    let lock_bytes = std::fs::read(layout.lock()).ok();
+    let moved = skill_hashes(&planned.selected)?;
     let (mcp_file, _) = mcp::resolve_file(layout.base());
-    let mcp_bytes = std::fs::read(&mcp_file).ok();
-    let target = layout.base().join(&manifest.target);
-    let backup = layout
-        .base()
-        .join(format!(".agentpm-backup-{}", std::process::id()));
-    let mut moved: Vec<String> = Vec::new();
-    for (_, _, _, skills) in &planned.selected {
-        for skill in skills {
-            let destination = target.join(&skill.name);
-            if destination.exists() {
-                std::fs::create_dir_all(&backup)?;
-                std::fs::rename(&destination, backup.join(&skill.name))?;
-                moved.push(skill.name.clone());
-            }
-        }
-    }
+    let files = [
+        layout.manifest().to_path_buf(),
+        layout.lock().to_path_buf(),
+        mcp_file,
+    ];
+    let post_manifest = if was_missing {
+        Some(toml::to_string_pretty(&candidate)?.into_bytes())
+    } else {
+        Some(preview_edit(layout.manifest(), &label, &dep)?)
+    };
+    let transaction = crate::transaction::Transaction::begin(
+        layout,
+        &manifest.target,
+        &moved,
+        &files,
+        layout.manifest(),
+        post_manifest.as_deref(),
+    )?;
     manifest.dependencies.insert(label.clone(), dep.clone());
     let result = (|| -> Result<()> {
         manifest.validate()?;
@@ -339,100 +342,47 @@ pub fn cmd_add(layout: &Layout, url: &str, options: AddOptions) -> Result<()> {
         Ok(())
     })();
     if let Err(error) = result {
-        restore(layout.manifest(), manifest_bytes)?;
-        restore(layout.lock(), lock_bytes)?;
-        restore(&mcp_file, mcp_bytes)?;
-        let mut unrestored = false;
-        for (_, _, _, skills) in &planned.selected {
-            for skill in skills {
-                let destination = target.join(&skill.name);
-                let saved = backup.join(&skill.name);
-                if saved.exists() {
-                    if destination.exists() {
-                        if !destination_matches(&destination, skill)? {
-                            unrestored = true;
-                            continue;
-                        }
-                        std::fs::remove_dir_all(&destination)?;
-                    }
-                    std::fs::rename(&saved, &destination)?;
-                } else if destination.is_dir() && destination_matches(&destination, skill)? {
-                    std::fs::remove_dir_all(&destination)?;
-                }
-            }
-        }
-        if backup.is_dir() && !unrestored {
-            std::fs::remove_dir_all(&backup)?;
-        }
-        let message = if unrestored {
-            format!(
-                "add failed; a destination changed during rollback, backup kept at {}",
-                backup.display()
-            )
-        } else {
-            "add failed; the previous state was restored".to_string()
-        };
-        return Err(error.context(message));
+        transaction.rollback()?;
+        return Err(error.context("add failed; the previous state was restored"));
     }
-    if backup.is_dir() {
-        std::fs::remove_dir_all(&backup)?;
-    }
+    transaction.commit()?;
     println!("{} '{label}'", if update { "updated" } else { "added" });
     Ok(())
 }
 
-fn warn_stale_backups(layout: &Layout) {
-    let Ok(entries) = std::fs::read_dir(layout.base()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".agentpm-backup-")
-        {
-            eprintln!(
-                "warning: interrupted add left a backup at {}; restore or remove it",
-                entry.path().display()
-            );
+/// Content hashes of the files a planned deployment would write, keyed by skill.
+fn skill_hashes(
+    selected: &[(
+        String,
+        crate::manifest::Dependency,
+        String,
+        Vec<crate::skills::SkillSource>,
+    )],
+) -> Result<Vec<(String, BTreeMap<String, String>)>> {
+    let mut hashes = Vec::new();
+    for (_, _, _, skills) in selected {
+        for skill in skills {
+            hashes.push((
+                skill.name.clone(),
+                crate::skills::source_files(skill)?.into_iter().collect(),
+            ));
         }
     }
+    Ok(hashes)
 }
 
-/// True when the directory's files match exactly what deploying the skill would
-/// write, so rollback removes only content this add created.
-fn destination_matches(destination: &Path, skill: &crate::skills::SkillSource) -> Result<bool> {
-    let expected: BTreeMap<String, String> =
-        crate::skills::source_files(skill)?.into_iter().collect();
-    let mut actual: BTreeMap<String, String> = BTreeMap::new();
-    for entry in walkdir::WalkDir::new(destination).sort_by_file_name() {
-        let entry = entry?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(destination)
-            .with_context(|| format!("relativising {}", entry.path().display()))?
-            .to_string_lossy()
-            .replace('\\', "/");
-        actual.insert(relative, crate::hash::file_sha256(entry.path())?);
-    }
-    Ok(expected == actual)
+/// Apply an edit to a scratch copy of the manifest so the journal can gate on
+/// the exact bytes the real write will produce.
+fn preview_edit(path: &Path, label: &str, dep: &crate::manifest::Dependency) -> Result<Vec<u8>> {
+    let scratch = path.with_extension(format!("preview-{}", std::process::id()));
+    let result = (|| -> Result<Vec<u8>> {
+        std::fs::copy(path, &scratch).with_context(|| format!("copying {}", path.display()))?;
+        Manifest::edit_upsert(&scratch, label, dep)?;
+        Ok(std::fs::read(&scratch)?)
+    })();
+    let _ = std::fs::remove_file(&scratch);
+    result
 }
-
-fn restore(path: &Path, bytes: Option<Vec<u8>>) -> Result<()> {
-    match bytes {
-        Some(bytes) => crate::util::atomic_write(path, &bytes),
-        None => match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => Ok(()),
-            Ok(_) => std::fs::remove_file(path).map_err(Into::into),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        },
-    }
-}
-
 /// True when two entries pin the same source with the same ref, skill subset,
 /// file filters, and MCP toggle. The caller compares the repository and path.
 fn same_pin(a: &Dependency, b: &Dependency) -> bool {
@@ -451,6 +401,8 @@ fn same_pin(a: &Dependency, b: &Dependency) -> bool {
 }
 
 pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
+    let _lock = crate::transaction::lock(layout)?;
+    crate::transaction::recover(layout)?;
     if !Manifest::edit_remove(layout.manifest(), label)? {
         bail!("dependency '{label}' not found");
     }
@@ -460,6 +412,8 @@ pub fn cmd_remove(layout: &Layout, label: &str) -> Result<()> {
 }
 
 pub fn cmd_update(layout: &Layout, label: Option<&str>) -> Result<()> {
+    let _lock = crate::transaction::lock(layout)?;
+    crate::transaction::recover(layout)?;
     let manifest = Manifest::load(layout.manifest())?;
     let old_lock = Lock::load(layout.lock())?;
     let cache = GitCache::new()?;

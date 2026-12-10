@@ -26,6 +26,12 @@ pub fn check(layout: &Layout, verbose: bool) -> Result<CheckReport> {
         )
     })?;
     let mut report = CheckReport::default();
+    if let Some(path) = crate::transaction::pending_journal(layout) {
+        report.errors.push(format!(
+            "interrupted operation pending ({}); run `agentpm install` to recover",
+            path.display()
+        ));
+    }
     if let Some(warning) = layout.target_warning(&manifest.target) {
         report.warnings.push(warning);
     }

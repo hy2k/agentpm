@@ -9,4 +9,5 @@ pub mod manifest;
 pub mod mcp;
 pub mod migrate;
 pub mod skills;
+pub mod transaction;
 pub mod util;
