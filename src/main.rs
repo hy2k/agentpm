@@ -25,6 +25,7 @@ struct Cli {
 
 #[derive(Args)]
 struct InstallArgs {
+    /// Validate and plan, but write nothing.
     #[arg(long)]
     dry_run: bool,
     /// Reproduce the lockfile exactly; fail on any drift.
@@ -43,12 +44,14 @@ struct CheckArgs {
     /// Include bare-name reference warnings.
     #[arg(long)]
     verbose: bool,
+    /// Print the report as JSON.
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Args)]
 struct ListArgs {
+    /// Print the output as JSON.
     #[arg(long)]
     json: bool,
 }
@@ -101,6 +104,7 @@ struct WhyArgs {
 
 #[derive(Args)]
 struct MigrateArgs {
+    /// Validate and plan, but write nothing.
     #[arg(long)]
     dry_run: bool,
     /// Keep apm.yml, apm.lock.yaml, .apm/, .apm-local/ and apm_modules/ in place.
