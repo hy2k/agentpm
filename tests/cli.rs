@@ -906,6 +906,11 @@ fn migrate_imports_apm_project() {
         ".agents/skills/local/SKILL.md",
         "---\nname: local\ndescription: Local\n---\n",
     );
+    fixture.write(
+        ".apm-local/installation",
+        "52724e6ed632419db38ff62e5be18f40\n",
+    );
+    fixture.write(".apm-local/.gitignore", "*\n");
 
     let output = fixture.run(&["migrate"]);
     assert!(
@@ -917,6 +922,7 @@ fn migrate_imports_apm_project() {
     assert!(fixture.project.join("agentpm.toml").is_file());
     assert!(!fixture.project.join("apm.yml").exists());
     assert!(!fixture.project.join(".apm").exists());
+    assert!(!fixture.project.join(".apm-local").exists());
     let manifest = std::fs::read_to_string(fixture.project.join("agentpm.toml")).unwrap();
     assert!(manifest.contains("local"));
     assert!(fixture

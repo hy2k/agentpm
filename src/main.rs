@@ -96,7 +96,7 @@ struct WhyArgs {
 struct MigrateArgs {
     #[arg(long)]
     dry_run: bool,
-    /// Keep apm.yml, apm.lock.yaml, .apm/ and apm_modules/ in place.
+    /// Keep apm.yml, apm.lock.yaml, .apm/, .apm-local/ and apm_modules/ in place.
     #[arg(long)]
     keep_apm: bool,
 }

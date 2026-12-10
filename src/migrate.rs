@@ -305,7 +305,7 @@ fn cleanup_apm(root: &Path) -> Result<()> {
             println!("removed {path}");
         }
     }
-    for dir in [".apm", "apm_modules"] {
+    for dir in [".apm", ".apm-local", "apm_modules"] {
         let full = root.join(dir);
         if full.exists() {
             std::fs::remove_dir_all(&full)

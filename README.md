@@ -62,8 +62,8 @@ agentpm global update
 ```
 
 `agentpm migrate` imports an existing APM project (`apm.yml`, `apm.lock.yaml`,
-`.apm/`), writes `agentpm.toml`, installs, and removes the APM files unless
-`--keep-apm` is passed.
+`.apm/`, `.apm-local/`, `apm_modules/`), writes `agentpm.toml`, installs, and
+removes the APM files unless `--keep-apm` is passed.
 
 ## Manifest
 
