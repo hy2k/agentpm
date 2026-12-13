@@ -785,6 +785,52 @@ fn release_tag_force_move_refreshes_lock() {
 }
 
 #[test]
+fn install_warns_when_a_ref_is_a_branch() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    fixture.write(
+        "agentpm.toml",
+        &manifest_ref(&repo.display().to_string(), "main", false),
+    );
+    let output = fixture.run(&["install"]);
+    assert!(
+        output.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("tracks branch 'main'"),
+        "no branch warning: {stderr}"
+    );
+}
+
+#[test]
+fn install_does_not_warn_for_a_tag_or_a_commit() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let url = repo.display().to_string();
+    fixture.write("agentpm.toml", &manifest_ref(&url, "v1.0.0", false));
+    let output = fixture.run(&["install"]);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("tracks branch"),
+        "unexpected branch warning for a tag: {stderr}"
+    );
+
+    let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    fixture.write("agentpm.toml", &manifest_ref(&url, &sha, false));
+    let output = fixture.run(&["install"]);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("tracks branch"),
+        "unexpected branch warning for a commit: {stderr}"
+    );
+}
+
+#[test]
 fn update_tracks_branch_tip() {
     let fixture = Fixture::new();
     let repo = source_repo(fixture._root.path());

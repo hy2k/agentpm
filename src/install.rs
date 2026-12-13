@@ -35,6 +35,9 @@ pub(crate) struct Plan {
     pub selected: Vec<(String, Dependency, String, Vec<SkillSource>)>,
     pub checkouts: BTreeMap<String, std::path::PathBuf>,
     pub mcp_deps: Vec<(String, Dependency, std::path::PathBuf)>,
+    /// Non-fatal findings about the manifest, reported by the command that
+    /// ends up applying the plan.
+    pub warnings: Vec<String>,
 }
 
 pub fn install(layout: &Layout, options: &InstallOptions) -> Result<InstallReport> {
@@ -155,6 +158,7 @@ pub(crate) fn plan(
         selected: Vec::new(),
         checkouts: BTreeMap::new(),
         mcp_deps: Vec::new(),
+        warnings: Vec::new(),
     };
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for (label, dep) in &manifest.dependencies {
@@ -171,6 +175,13 @@ pub(crate) fn plan(
             }
             locked.commit.clone()
         } else {
+            let kind = cache.ref_kind(&dep.git, &dep.git_ref, options.offline)?;
+            if kind == crate::git::RefKind::Branch {
+                planned.warnings.push(format!(
+                    "dependency '{label}' tracks branch '{}'; pin a tag or commit before sharing the tree",
+                    dep.git_ref
+                ));
+            }
             cache.resolve(&dep.git, &dep.git_ref, options.offline)?
         };
         let checkout = cache.checkout(&dep.git, &commit, options.offline)?;
@@ -260,7 +271,7 @@ pub(crate) fn apply(
     planned: &Plan,
     options: &InstallOptions,
 ) -> Result<InstallReport> {
-    let mut warnings = Vec::new();
+    let mut warnings = planned.warnings.clone();
     if let Some(warning) = layout.target_warning(&manifest.target) {
         warnings.push(warning);
     }

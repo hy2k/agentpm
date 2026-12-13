@@ -85,6 +85,23 @@ agentpm global update
 `.apm/`, `.apm-local/`, `apm_modules/`), writes `agentpm.toml`, installs, and
 removes the APM files unless `--keep-apm` is passed.
 
+## Trying an unreleased skill
+
+Pin the producer's branch, iterate against it, then pin the release:
+
+```sh
+agentpm add owner/skills --ref grilling-proposal
+# edit, commit, and push in the producer repository
+agentpm update hy2k-skills
+agentpm add owner/skills --ref v0.7.0   # once it lands
+```
+
+`install` warns while a dependency tracks a branch, because that ref moves under
+the project and a deleted branch fails the next install. The lockfile keeps the
+resolved commit, so `install --frozen` reproduces the tree either way. A trial
+deploys the skill directory alone: changes to a sibling skill or a file outside
+it need the release pin.
+
 ## Manifest
 
 ```toml
