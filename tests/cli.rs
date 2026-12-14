@@ -1154,6 +1154,42 @@ fn global_mode_uses_xdg_paths_and_store() {
 }
 
 #[test]
+fn global_operations_keep_the_operation_lock_out_of_home() {
+    let fixture = Fixture::new();
+    let repo = source_repo(fixture._root.path());
+    let manifest_path = fixture.xdg_config.join("agentpm/agentpm.toml");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_path, manifest(&repo.display().to_string(), false)).unwrap();
+    // A directory where the old lock path used to be defeats every attempt to
+    // lock there, on any user and OS. A lock written to HOME now fails the
+    // install; the state directory is the only place it can live.
+    let blocked = fixture.home.join(".agentpm-operation.lock");
+    std::fs::create_dir_all(&blocked).unwrap();
+
+    let output = fixture.run_global(&["global", "install"]);
+    assert!(
+        output.status.success(),
+        "global install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.home.join(".agents/skills/alpha/SKILL.md").is_file());
+    assert!(blocked.is_dir(), "install replaced the blocking directory");
+    let strays: Vec<String> = std::fs::read_dir(&fixture.home)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with(".agentpm-journal-") || name.starts_with(".agentpm-backup-")
+        })
+        .collect();
+    assert!(
+        strays.is_empty(),
+        "journals or backups left in HOME: {strays:?}"
+    );
+    assert!(fixture.xdg_state.join("agentpm/agentpm.lock").is_file());
+}
+
+#[test]
 fn global_init_creates_dirs_without_manifest_and_is_idempotent() {
     let fixture = Fixture::new();
 

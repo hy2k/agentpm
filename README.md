@@ -63,8 +63,10 @@ A failure restores the previous manifest, lockfile, MCP document, and skill
 directories. If the process dies, the next `add` or `install` restores them from
 the journal; when the manifest changed after the interruption, recovery refuses
 and points at the backup instead. Mutating commands hold
-`.agentpm-operation.lock`; a live lock blocks a second command, a stale one is
-replaced. `check` reports a pending journal instead of recovering it.
+`.agentpm-operation.lock` beside the project manifest, or in
+`$XDG_STATE_HOME/agentpm` for global commands, where journals and backups also
+live; a live lock blocks a second command, a stale one is replaced. `check`
+reports a pending journal instead of recovering it.
 `--dry-run` plans and validates without writing anything. The label comes
 from the canonical repository path, lowercased with separators collapsed:
 `hy2k/skills` becomes `hy2k-skills`, so two owners' `skills` repositories do not

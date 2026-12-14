@@ -61,7 +61,11 @@ impl Drop for OperationLock {
 }
 
 pub fn lock(layout: &Layout) -> Result<OperationLock> {
-    let path = layout.base().join(LOCK_FILE);
+    let path = layout.state().join(LOCK_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -86,7 +90,7 @@ pub fn lock(layout: &Layout) -> Result<OperationLock> {
                 }
                 bail!(
                     "another agentpm operation is running in {}; remove {} if it is stale",
-                    layout.base().display(),
+                    layout.state().display(),
                     path.display()
                 );
             }
@@ -121,7 +125,7 @@ fn process_alive(pid: u32) -> bool {
 
 /// Journal left by an interrupted mutating command, if any.
 pub fn pending_journal(layout: &Layout) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(layout.base()).ok()?;
+    let entries = std::fs::read_dir(layout.state()).ok()?;
     let mut journals: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
@@ -269,7 +273,7 @@ impl Transaction {
 /// Recover interrupted transactions and report stale backups with no journal.
 /// Called at the start of mutating commands.
 pub fn recover(layout: &Layout) -> Result<()> {
-    let base = layout.base();
+    let base = layout.state();
     let manifest_hash = std::fs::read(layout.manifest())
         .ok()
         .map(|bytes| bytes_sha256(&bytes));

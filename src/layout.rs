@@ -13,11 +13,14 @@ use crate::manifest::{DEFAULT_TARGET, LOCK_FILE, MANIFEST_FILE};
 /// - lock: `$XDG_STATE_HOME/agentpm/agentpm.lock`
 /// - base: `$HOME`; the manifest's relative `target` resolves below it, so
 ///   the default `.agents/skills` lands in `$HOME/.agents/skills`.
+/// - state: `$XDG_STATE_HOME/agentpm`; the operation lock, journals, and
+///   backups live here, not in `$HOME`, which a sandbox need not grant.
 #[derive(Debug, Clone)]
 pub struct Layout {
     manifest: PathBuf,
     lock: PathBuf,
     base: PathBuf,
+    state: PathBuf,
     global: bool,
 }
 
@@ -27,6 +30,7 @@ impl Layout {
             manifest: root.join(MANIFEST_FILE),
             lock: root.join(LOCK_FILE),
             base: root.to_path_buf(),
+            state: root.to_path_buf(),
             global: false,
         }
     }
@@ -40,6 +44,7 @@ impl Layout {
             manifest: config.join("agentpm").join(MANIFEST_FILE),
             lock: state.join("agentpm").join(LOCK_FILE),
             base: home,
+            state: state.join("agentpm"),
             global: true,
         })
     }
@@ -54,6 +59,13 @@ impl Layout {
 
     pub fn base(&self) -> &Path {
         &self.base
+    }
+
+    /// Directory for agentpm's own transient files: the operation lock,
+    /// journals, and backups. It is the project root for a project layout and
+    /// the XDG state directory for a global one.
+    pub fn state(&self) -> &Path {
+        &self.state
     }
 
     pub fn is_global(&self) -> bool {
