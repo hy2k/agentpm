@@ -164,7 +164,8 @@ impl Transaction {
         manifest: &Path,
         post_manifest: Option<&[u8]>,
     ) -> Result<Self> {
-        let base = layout.base();
+        let base = layout.state();
+        std::fs::create_dir_all(base).with_context(|| format!("creating {}", base.display()))?;
         let pid = std::process::id();
         let backup = base.join(format!("{BACKUP_PREFIX}{pid}"));
         let copies = backup.join("__files");
