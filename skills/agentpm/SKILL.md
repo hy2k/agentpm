@@ -1,6 +1,6 @@
 ---
 name: agentpm
-description: Manage pinned agent skills with agentpm — inspect moved refs, apply updates, verify the deployed tree, and find which dependency owns a path or MCP server. Use when a repo pins skills in agentpm.toml or when asked to update skills.
+description: Manage pinned agent skills with agentpm — inspect moved refs, apply updates, verify the deployed tree, find which dependency owns a path or MCP server, and keep one dependency per repository. Use when a repo pins skills in agentpm.toml, when its dependencies are edited or consolidated, or when asked to update skills.
 ---
 
 # agentpm
@@ -16,6 +16,31 @@ CLI-owned: never hand-edit the lockfile, and never hand-edit a deployed file it
 records. When the CLI has no command for a manifest change — labels, dependency
 options, local skills — edit the manifest by hand, then run the CLI's install
 command so it rewrites the lockfile and deployed tree.
+
+## Manifest shape
+
+One dependency per repository and ref, whatever their count of skills. When a
+repository publishes several skills under one parent directory, point `path` at
+that parent and list the wanted children in `skills`:
+
+```toml
+[dependencies.owner-pack]
+git = "https://github.com/owner/pack"
+path = "skills"
+ref = "v1.2.0"
+skills = ["alpha", "beta"]
+```
+
+Splitting the same repository and ref across several dependencies that differ
+only in `path` resolves that commit twice, and the CLI labels the extra entry
+`owner-pack-2`. A suffixed label on one repository is the signal: collapse those
+entries into one parent `path` plus `skills`.
+
+Separate entries stay correct when the refs differ, or when the wanted skills
+have no common parent directory.
+
+Check the shape of every dependency whenever you read or edit a manifest, not
+only after an import or a migration.
 
 ## Lifecycle
 
